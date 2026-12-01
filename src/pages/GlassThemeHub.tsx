@@ -23,8 +23,10 @@ export default function GlassThemeHub() {
           </p>
         </div>
 
-        {/* Status Banner */}
-        <GlassCard variant="glow" glowColor="blue" className="mb-12 p-8">
+        {/* Status Banner — "glow" di sini dinyatakan lewat glowColor, bukan
+            variant (GlassCard tidak punya variant 'glow'; variannya
+            light/medium/heavy/ultra). */}
+        <GlassCard glowColor="blue" className="mb-12 p-8">
           <div className="flex items-start gap-4">
             <div className="w-3 h-3 bg-accent-secondary rounded-full mt-2 animate-pulse"></div>
             <div className="flex-1">

@@ -570,8 +570,8 @@ const ProjectList = () => {
                         </TableCell>
                         <TableCell className="px-5 py-4 text-right">
                           <div className="flex items-center justify-end gap-1">
-                            <Button asChild variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-muted-foreground hover:text-foreground"><Link to={`/project/${project.id}`}><Eye className="h-4 w-4" /></Link></Button>
-                            <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-muted-foreground hover:text-foreground" onClick={() => handleOpenForm(project)}><Pencil className="h-4 w-4" /></Button>
+                            <Button asChild variant="ghost" size="icon" className="h-10 w-10 rounded-lg text-muted-foreground hover:text-foreground" aria-label="Lihat proyek"><Link to={`/project/${project.id}`}><Eye className="h-4 w-4" /></Link></Button>
+                            <Button variant="ghost" size="icon" className="h-10 w-10 rounded-lg text-muted-foreground hover:text-foreground" aria-label="Edit proyek" onClick={() => handleOpenForm(project)}><Pencil className="h-4 w-4" /></Button>
                           </div>
                         </TableCell>
                       </TableRow>

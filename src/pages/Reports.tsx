@@ -17,7 +17,7 @@ import { DateRange } from 'react-day-picker';
 import { Button } from '@/components/ui/button';
 import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { calculateItemTotal, calculateSubtotal, calculateTotal, cn, formatCurrency, safeFormat, isDateBeforeToday } from '@/lib/utils';
+import { calculateItemTotal, calculateSubtotal, calculateTotal, cn, formatCurrency, safeFormat, isDateBeforeToday, firstJoin } from '@/lib/utils';
 import { Progress } from '@/components/ui/progress';
 import { Badge } from '@/components/ui/badge';
 import { Link } from 'react-router-dom';
@@ -155,9 +155,9 @@ const Reports = () => {
 
       if (invRes.data) setInvoices(invRes.data as InvoiceData[]);
       if (quoteRes.data) setQuotes(quoteRes.data as QuoteData[]);
-      if (payRes.data) setPayments(payRes.data as PaymentData[]);
+      if (payRes.data) setPayments((payRes.data as any[]).map((p) => ({ ...p, invoices: firstJoin(p.invoices) })) as PaymentData[]);
       if (expRes.data) setExpenses(expRes.data as ExpenseData[]);
-      if (projRes.data) setProjects(projRes.data as ProjectData[]);
+      if (projRes.data) setProjects((projRes.data as any[]).map((proj) => ({ ...proj, clients: firstJoin(proj.clients) })) as ProjectData[]);
     } catch (err) {
       console.error('Error fetching comprehensive report data:', err);
     } finally {

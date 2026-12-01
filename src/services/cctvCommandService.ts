@@ -406,7 +406,7 @@ export function generateBorneoQuoteNumber(sequenceNumber?: number): string {
   const romanMonths = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
   const monthRoman = romanMonths[now.getMonth()] || 'XI';
   const year = now.getFullYear();
-  const seq = sequenceNumber ?? Math.floor(10 + Math.random() * 89);
+  const seq = sequenceNumber ?? Math.floor(100000 + Math.random() * 900000); // S5, Tahap 2: dulu suffix acak hanya 2 digit (10-99, 90 kemungkinan per bulan/tahun) - kini 6 digit (900.000 kemungkinan). Tabrakan yang tersisa ditangani retry 23505 di DocumentGenerator.
   const paddedSeq = String(seq).padStart(3, '0');
   return `QUO/BE-CCTV/${monthRoman}/${year}/${paddedSeq}`;
 }
@@ -419,12 +419,19 @@ export function calculateWarrantyStatus(
   warrantyMonths = 12,
   progress = 100
 ): WarrantyStatusInfo {
+  // M2, Tahap 3: JANGAN tampilkan placeholder sebagai data. Dulu cabang ini
+  // mengembalikan daysRemaining/totalDays = warrantyMonths*30 dan cabang tanggal
+  // invalid hardcode 365 — angka karangan yang tampil sebagai "Sisa 360/365 Hari"
+  // di halaman garansi publik. Bila belum ada tanggal pemasangan yang valid,
+  // tidak ada angka yang bisa ditampilkan: 0 + status 'pending'; tampilan wajib
+  // memeriksa status ini (PublicWarrantyView & CCTVLeafletMap) dan menulis
+  // 'Belum ada tanggal pemasangan', bukan 'Sudah Berakhir'.
   if (progress < 100 || !installedAt) {
     return {
       status: 'pending',
-      daysRemaining: warrantyMonths * 30,
-      totalDays: warrantyMonths * 30,
-      percentRemaining: 100,
+      daysRemaining: 0,
+      totalDays: 0,
+      percentRemaining: 0,
       expiryDateFormatted: 'Aktif Setelah 100%',
       badgeLabel: progress === 0 ? 'Antrean Survei' : `Instalasi ${progress}%`,
       badgeClass: 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/20',
@@ -436,9 +443,9 @@ export function calculateWarrantyStatus(
   if (!isValid(parsedStart)) {
     return {
       status: 'pending',
-      daysRemaining: 365,
-      totalDays: 365,
-      percentRemaining: 100,
+      daysRemaining: 0,
+      totalDays: 0,
+      percentRemaining: 0,
       expiryDateFormatted: '-',
       badgeLabel: 'Belum Terjadwal',
       badgeClass: 'bg-slate-500/10 text-slate-500 border-slate-500/20',

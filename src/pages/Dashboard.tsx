@@ -24,7 +24,7 @@ import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { 
   cn, formatCurrency, safeFormat, safeFormatDistance, 
-  calculateSubtotal, calculateTotal, calculateItemTotal, isDateBeforeToday 
+  calculateSubtotal, calculateTotal, calculateItemTotal, isDateBeforeToday, firstJoin 
 } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
@@ -192,7 +192,7 @@ const Dashboard = () => {
       quoteQuery, invoiceQuery, expenseQuery, paymentQuery, activityQuery, profileQuery, stockQuery
     ]);
 
-    if (quoteRes.error) console.error('Error fetching quotes:', quoteRes.error); else setQuotes((quoteRes.data || []) as Quote[]);
+    if (quoteRes.error) console.error('Error fetching quotes:', quoteRes.error); else setQuotes(((quoteRes.data || []) as any[]).map((q) => ({ ...q, clients: firstJoin(q.clients) })) as Quote[]);
     if (invoiceRes.error) console.error('Error fetching invoices:', invoiceRes.error); else setInvoices((invoiceRes.data || []) as Invoice[]);
     if (expenseRes.error) console.error('Error fetching expenses:', expenseRes.error); else setExpenses((expenseRes.data || []) as Expense[]);
     if (paymentRes.error) console.error('Error fetching payments:', paymentRes.error); else setPayments(((paymentRes.data || []).map((p: any) => ({ ...p, amount: Number(p.amount || 0) }))) as Payment[]);

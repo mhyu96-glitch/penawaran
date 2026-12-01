@@ -1,0 +1,22 @@
+-- Migrasi Tahap 1 (S6): hapus kolom midtrans_server_key dari profiles.
+--
+-- Alasan: server key Midtrans (kredensial setara password) tersimpan plaintext
+-- sebagai kolom biasa dan bisa dibaca/ditulis lewat anon client dari halaman
+-- Settings. Satu-satunya sumber server key kini adalah Supabase secret
+-- MIDTRANS_SERVER_KEY yang dibaca Edge Function via Deno.env.get
+-- (create-midtrans-transaction, midtrans-webhook).
+--
+-- PENERAPAN LIVE MASIH BUTUH USER: file ini BELUM diterapkan ke database live.
+-- Jalankan di Supabase SQL Editor / `supabase db push` pada project live,
+-- lalu verifikasi kolom sudah hilang:
+--   select column_name from information_schema.columns
+--   where table_schema = 'public' and table_name = 'profiles';
+-- Setelah migrasi diterapkan, setel secret-nya bila belum ada:
+--   Dashboard Supabase -> Edge Functions -> Secrets -> MIDTRANS_SERVER_KEY.
+--
+-- Catatan: backup JSON lama dari halaman Settings (handleExportData) bisa
+-- masih memuat midtrans_server_key di objek profiles; restore dari backup
+-- seperti itu akan gagal di upsert profiles (kolom tidak dikenal) — hapus
+-- kunci itu dari file backup sebelum restore, atau abaikan baris profiles
+-- saat restore.
+alter table public.profiles drop column if exists midtrans_server_key;

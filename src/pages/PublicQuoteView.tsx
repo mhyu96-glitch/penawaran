@@ -27,8 +27,10 @@ import {
 } from 'lucide-react';
 import { Separator } from '@/components/ui/separator';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { formatCurrency, safeFormat, calculateSubtotal, calculateTotal, calculateItemTotal, cn, getCleanTerms } from '@/lib/utils';
+import { formatCurrency, safeFormat, calculateBillableSubtotal, calculateTotal, calculateItemTotal, cn, getCleanTerms, maskAddress, maskPhoneNumber } from '@/lib/utils';
 import { generatePdf } from '@/utils/pdfGenerator';
+import { showError } from '@/utils/toast';
+import { verifyPublicAccessToken } from '@/utils/publicAccessToken';
 import { DocumentItemsTable } from '@/components/DocumentItemsTable';
 import { Badge } from '@/components/ui/badge';
 
@@ -86,6 +88,9 @@ const PublicQuoteView = () => {
   const [quote, setQuote] = useState<QuoteDetails | null>(null);
   const [profile, setProfile] = useState<ProfileInfo | null>(null);
   const [loading, setLoading] = useState(true);
+  // Tahap 4, item 2: true bila verify-public-token menjawab valid:false —
+  // isi dokumen JANGAN diambil/ditampilkan sama sekali.
+  const [tokenInvalid, setTokenInvalid] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [actionTaken, setActionTaken] = useState('');
   const [isGeneratingPDF, setIsGeneratingPDF] = useState(false);
@@ -97,6 +102,19 @@ const PublicQuoteView = () => {
     const fetchQuote = async () => {
       if (!id) return;
       setLoading(true);
+      setTokenInvalid(false);
+      // Tahap 4, item 2 — gerbang token SEBELUM query data: bila dokumen
+      // ini punya token aktif dan ?token= tidak cocok, jangan fetch/render
+      // apa pun. Bila function belum di-deploy / gagal dipanggil,
+      // verifyPublicAccessToken mengembalikan legacy (link lama tetap jalan).
+      const token = new URLSearchParams(window.location.search).get('token');
+      const verification = await verifyPublicAccessToken(supabase, 'quote', id, token);
+      if (!verification.valid) {
+        setTokenInvalid(true);
+        setQuote(null);
+        setLoading(false);
+        return;
+      }
       const { data, error } = await supabase
         .from('quotes')
         .select('*, quote_items(*)')
@@ -146,7 +164,9 @@ const PublicQuoteView = () => {
       setActionTaken(newStatus);
       if (quote) setQuote({ ...quote, status: newStatus });
     } catch (error) {
+      // S16, Tahap 3: jangan diam saja — klien harus tahu penekanannya gagal.
       console.error("Gagal memperbarui status:", error);
+      showError('Gagal memperbarui status penawaran. Periksa koneksi internet Anda lalu coba lagi.');
     } finally {
       setIsSubmitting(false);
     }
@@ -159,18 +179,19 @@ const PublicQuoteView = () => {
     setIsGeneratingPDF(false);
   };
 
-  const subtotal = useMemo(() => calculateSubtotal(quote?.quote_items || []), [quote]);
-  const discountAmount = useMemo(() => quote?.discount_amount || 0, [quote]);
-  const taxAmount = useMemo(() => quote?.tax_amount || 0, [quote]);
-  const total = useMemo(() => calculateTotal(subtotal, discountAmount, taxAmount), [subtotal, discountAmount, taxAmount]);
-  const cleanTerms = useMemo(() => getCleanTerms(quote?.terms), [quote?.terms]);
-
   const isPartnerService = useMemo(() => {
     if (!quote) return false;
     const termsStr = quote.terms || '';
     if (termsStr.includes('[CATEGORY:partner_service]')) return true;
     return false;
   }, [quote]);
+
+  // K11: subtotal hanya dari item yang ditagihkan (tanpa unit bawaan toko).
+  const subtotal = useMemo(() => calculateBillableSubtotal(quote?.quote_items || [], isPartnerService), [quote, isPartnerService]);
+  const discountAmount = useMemo(() => quote?.discount_amount || 0, [quote]);
+  const taxAmount = useMemo(() => quote?.tax_amount || 0, [quote]);
+  const total = useMemo(() => calculateTotal(subtotal, discountAmount, taxAmount), [subtotal, discountAmount, taxAmount]);
+  const cleanTerms = useMemo(() => getCleanTerms(quote?.terms), [quote?.terms]);
 
   const effectiveCompanyName = quote?.from_company || profile?.company_name || '';
   const effectiveAddress = quote?.from_address || profile?.company_address || '';
@@ -182,6 +203,18 @@ const PublicQuoteView = () => {
         <div className="w-full max-w-4xl space-y-4">
           <Skeleton className="h-20 w-full rounded-3xl" />
           <Skeleton className="h-[600px] w-full rounded-3xl" />
+        </div>
+      </div>
+    );
+  }
+
+  if (tokenInvalid) {
+    return (
+      <div className="min-h-screen bg-background p-8 flex items-center justify-center text-center">
+        <div className="max-w-md p-8 rounded-3xl bg-card border border-border/80 text-foreground space-y-4 shadow-sm">
+          <AlertCircle className="h-12 w-12 text-rose-500 mx-auto" />
+          <h2 className="text-xl font-bold">Link tidak valid atau sudah kedaluwarsa</h2>
+          <p className="text-sm text-muted-foreground">Tautan penawaran ini memerlukan link bertoken yang masih berlaku. Minta tautan baru kepada pemilik usaha.</p>
         </div>
       </div>
     );
@@ -385,13 +418,13 @@ const PublicQuoteView = () => {
               {quote.to_address && (
                 <p className="text-xs text-muted-foreground flex items-start gap-1">
                   <MapPin className="h-3.5 w-3.5 text-muted-foreground shrink-0 mt-0.5" />
-                  <span>{quote.to_address}</span>
+                  <span>{maskAddress(quote.to_address)}</span>
                 </p>
               )}
               {quote.to_phone && (
                 <p className="text-xs text-muted-foreground flex items-center gap-1">
                   <Phone className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                  <span>{quote.to_phone}</span>
+                  <span>{maskPhoneNumber(quote.to_phone)}</span>
                 </p>
               )}
             </div>

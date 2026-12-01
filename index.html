@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="id">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -8,37 +8,15 @@
     <link rel="apple-touch-icon" href="/placeholder.svg" />
     <title>QuoteApp</title>
     <script>
-      // Emergency unregister & auth shield v4:
-      // 1. One-time cleanup of stale/un-anchored tokens that caused 429 loops on desktop
-      // 2. Forcibly unregister any stale Service Workers and clear CacheStorage
+      // Unregister Service Worker & bersihkan CacheStorage (dipertahankan).
+      //
+      // CATATAN (K7, Tahap 1): blok "auth shield" lama yang menghapus token
+      // Supabase (sb-*) bila tidak punya `_client_anchored_at` atau tampak
+      // kedaluwarsa SUDAH DIHAPUS dari sini. Sejak Tahap 1 client.ts tidak
+      // lagi menulis `_client_anchored_at`, sehingga shield lama akan
+      // menghapus SEMUA token valid saat first load (logout massal).
+      // Validitas sesi kini sepenuhnya diputuskan GoTrue di client.ts.
       (function() {
-        if (typeof window === 'undefined') return;
-        try {
-          var SHIELD_VERSION = 'quoteapp_auth_shield_v4';
-          if (window.localStorage && localStorage.getItem(SHIELD_VERSION) !== '1') {
-            var keysToRemove = [];
-            for (var i = 0; i < localStorage.length; i++) {
-              var k = localStorage.key(i);
-              if (k && (k.indexOf('sb-') === 0 || k.indexOf('supabase.auth.token') !== -1)) {
-                try {
-                  var raw = localStorage.getItem(k);
-                  var parsed = raw ? JSON.parse(raw) : null;
-                  // If token is missing _client_anchored_at or already expired on this machine's clock, remove it
-                  if (!parsed || !parsed.access_token || !parsed._client_anchored_at || (parsed.expires_at && parsed.expires_at * 1000 <= Date.now() + 90000)) {
-                    keysToRemove.push(k);
-                  }
-                } catch (e) {
-                  keysToRemove.push(k);
-                }
-              }
-            }
-            for (var j = 0; j < keysToRemove.length; j++) {
-              localStorage.removeItem(keysToRemove[j]);
-            }
-            localStorage.setItem(SHIELD_VERSION, '1');
-          }
-        } catch (e) {}
-
         try {
           if ('caches' in window) {
             caches.keys().then(function(names) {

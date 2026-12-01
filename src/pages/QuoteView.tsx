@@ -36,9 +36,10 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { showError, showSuccess } from '@/utils/toast';
 import { Badge } from '@/components/ui/badge';
 import { useAuth } from '@/contexts/SessionContext';
-import { formatCurrency, safeFormat, calculateSubtotal, calculateTotal, getStatusVariant, cn, formatNumberWithDots, parseDotsToNumber, getCleanTerms } from '@/lib/utils';
+import { formatCurrency, safeFormat, calculateBillableSubtotal, calculateTotal, getStatusVariant, cn, formatNumberWithDots, parseDotsToNumber, getCleanTerms } from '@/lib/utils';
 import { generatePdf } from '@/utils/pdfGenerator';
 import { convertQuoteToInvoice } from '@/utils/quoteToInvoice';
+import { isUniqueViolation, generateInvoiceNumber, MAX_NUMBER_RETRIES } from '@/utils/documentNumbers';
 import { DocumentItemsTable } from '@/components/DocumentItemsTable';
 import ProfitAnalysisCard from '@/components/ProfitAnalysisCard';
 import DocumentTimeline from '@/components/DocumentTimeline';
@@ -148,17 +149,18 @@ const QuoteView = () => {
     fetchQuote();
   }, [id, navigate]);
 
-  const subtotal = useMemo(() => calculateSubtotal(quote?.quote_items || []), [quote]);
-  const discountAmount = useMemo(() => quote?.discount_amount || 0, [quote]);
-  const taxAmount = useMemo(() => quote?.tax_amount || 0, [quote]);
-  const total = useMemo(() => calculateTotal(subtotal, discountAmount, taxAmount), [subtotal, discountAmount, taxAmount]);
-
   const isPartnerService = useMemo(() => {
     if (!quote) return false;
     const termsStr = quote.terms || '';
     if (termsStr.includes('[CATEGORY:partner_service]')) return true;
     return false;
   }, [quote]);
+
+  // K11: subtotal hanya dari item yang ditagihkan (tanpa unit bawaan toko).
+  const subtotal = useMemo(() => calculateBillableSubtotal(quote?.quote_items || [], isPartnerService), [quote, isPartnerService]);
+  const discountAmount = useMemo(() => quote?.discount_amount || 0, [quote]);
+  const taxAmount = useMemo(() => quote?.tax_amount || 0, [quote]);
+  const total = useMemo(() => calculateTotal(subtotal, discountAmount, taxAmount), [subtotal, discountAmount, taxAmount]);
 
   const cleanTerms = useMemo(() => getCleanTerms(quote?.terms), [quote?.terms]);
 
@@ -245,24 +247,37 @@ const QuoteView = () => {
         attachments: quote.attachments || [],
       };
 
-      let invoiceResult = await supabase
-        .from('invoices')
-        .insert(newInvoicePayload)
-        .select('id')
-        .single();
-
-      if (isMissingColumnError(invoiceResult.error)) {
-        const { project_id, down_payment_amount, ...compatiblePayload } = newInvoicePayload;
+      // S5: bila nomor faktur bentrok (unique constraint 23505), generate
+      // ulang nomor dengan suffix acak lalu coba lagi (maks. 5 percobaan).
+      const { project_id: _unusedProjectId, down_payment_amount: _unusedDp, ...compatiblePayload } = newInvoicePayload;
+      let invoiceResult: { data: any; error: any } | null = null;
+      let useCompatiblePayload = false;
+      for (let attempt = 0; attempt < MAX_NUMBER_RETRIES; attempt++) {
+        const payload = useCompatiblePayload ? compatiblePayload : newInvoicePayload;
         invoiceResult = await supabase
           .from('invoices')
-          .insert(compatiblePayload)
+          .insert(payload)
           .select('id')
           .single();
+
+        if (!invoiceResult.error) break;
+
+        if (isMissingColumnError(invoiceResult.error) && !useCompatiblePayload) {
+          useCompatiblePayload = true;
+          continue;
+        }
+        if (isUniqueViolation(invoiceResult.error)) {
+          const freshNumber = generateInvoiceNumber(year);
+          newInvoicePayload.invoice_number = freshNumber;
+          compatiblePayload.invoice_number = freshNumber;
+          continue;
+        }
+        break;
       }
 
-      if (invoiceResult.error || !invoiceResult.data) {
-        showError(`Gagal membuat faktur dari penawaran: ${invoiceResult.error?.message || 'data faktur kosong'}`);
-        console.error(invoiceResult.error);
+      if (!invoiceResult || invoiceResult.error || !invoiceResult.data) {
+        showError(`Gagal membuat faktur dari penawaran: ${invoiceResult?.error?.message || 'data faktur kosong'}`);
+        console.error(invoiceResult?.error);
         return;
       }
 
@@ -329,7 +344,8 @@ const QuoteView = () => {
   const handleCreateProject = async () => {
     if (!quote || !user) return;
 
-    const subtotal = calculateSubtotal(quote.quote_items);
+    // K11: anggaran proyek dari total yang ditagihkan (tanpa unit bawaan toko).
+    const subtotal = calculateBillableSubtotal(quote.quote_items, isPartnerService);
     const total = calculateTotal(subtotal, quote.discount_amount, quote.tax_amount);
 
     const { data: newProject, error } = await supabase

@@ -1,4 +1,5 @@
 import { supabase } from '@/integrations/supabase/client';
+import { isUniqueViolation, generateInvoiceNumber, MAX_NUMBER_RETRIES } from '@/utils/documentNumbers';
 
 export interface ConvertQuoteToInvoiceOptions {
   quoteId: string;
@@ -140,26 +141,42 @@ export async function convertQuoteToInvoice({
       attachments: quote.attachments || [],
     };
 
-    let invoiceResult = await supabase
-      .from('invoices')
-      .insert(newInvoicePayload)
-      .select('id, invoice_number')
-      .single();
+    // Payload tanpa kolom baru, dipakai bila schema cache belum mengenal
+    // project_id / down_payment_amount (fallback lama, dipertahankan).
+    const { project_id: _unusedProjectId, down_payment_amount: _unusedDp, ...compatiblePayload } = newInvoicePayload;
 
-    // Fallback if schema cache is missing newer columns
-    if (isMissingColumnError(invoiceResult.error)) {
-      const { project_id, down_payment_amount, ...compatiblePayload } = newInvoicePayload;
+    let invoiceResult: { data: any; error: any } | null = null;
+    let useCompatiblePayload = false;
+    // S5: bila nomor faktur bentrok (unique constraint 23505), generate ulang
+    // nomor dengan suffix acak lalu coba lagi (maks. 5 percobaan).
+    for (let attempt = 0; attempt < MAX_NUMBER_RETRIES; attempt++) {
+      const payload = useCompatiblePayload ? compatiblePayload : newInvoicePayload;
       invoiceResult = await supabase
         .from('invoices')
-        .insert(compatiblePayload)
+        .insert(payload)
         .select('id, invoice_number')
         .single();
+
+      if (!invoiceResult.error) break;
+
+      // Fallback if schema cache is missing newer columns
+      if (isMissingColumnError(invoiceResult.error) && !useCompatiblePayload) {
+        useCompatiblePayload = true;
+        continue;
+      }
+      if (isUniqueViolation(invoiceResult.error)) {
+        const freshNumber = generateInvoiceNumber(year);
+        newInvoicePayload.invoice_number = freshNumber;
+        compatiblePayload.invoice_number = freshNumber;
+        continue;
+      }
+      break;
     }
 
-    if (invoiceResult.error || !invoiceResult.data) {
+    if (!invoiceResult || invoiceResult.error || !invoiceResult.data) {
       return {
         success: false,
-        error: invoiceResult.error?.message || 'Gagal menyimpan faktur baru.',
+        error: invoiceResult?.error?.message || 'Gagal menyimpan faktur baru.',
       };
     }
 

@@ -6,7 +6,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { CheckCircle, Download, FileText, Smartphone, CreditCard, Copy, Wallet, QrCode, Zap } from 'lucide-react';
 import { Separator } from '@/components/ui/separator';
 import { Badge } from '@/components/ui/badge';
-import { formatCurrency, safeFormat, calculateSubtotal, calculateTotal, calculateItemTotal, getCleanTerms } from '@/lib/utils';
+import { formatCurrency, safeFormat, calculateBillableSubtotal, calculateTotal, calculateItemTotal, getCleanTerms, maskAddress, maskPhoneNumber } from '@/lib/utils';
 import { supabase } from '@/integrations/supabase/client';
 import { showError, showSuccess } from '@/utils/toast';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -20,6 +20,7 @@ import {
 } from '@/components/ui/dialog';
 import useMidtransSnap from '@/hooks/useMidtransSnap';
 import { generatePdf } from '@/utils/pdfGenerator';
+import { verifyPublicAccessToken } from '@/utils/publicAccessToken';
 import { DocumentItemsTable } from '@/components/DocumentItemsTable';
 
 interface Attachment {
@@ -78,6 +79,9 @@ const PublicInvoiceView = () => {
   const { id } = useParams<{ id: string }>();
   const [invoice, setInvoice] = useState<InvoiceDetails | null>(null);
   const [loading, setLoading] = useState(true);
+  // Tahap 4, item 2: true bila verify-public-token menjawab valid:false —
+  // isi dokumen JANGAN diambil/ditampilkan sama sekali.
+  const [tokenInvalid, setTokenInvalid] = useState(false);
   const [isGeneratingPDF, setIsGeneratingPDF] = useState(false);
   const [isPaymentInfoOpen, setIsPaymentInfoOpen] = useState(false);
   const [isQrisOpen, setIsQrisOpen] = useState(false);
@@ -93,8 +97,22 @@ const PublicInvoiceView = () => {
   const fetchInvoice = async () => {
     if (!id) return;
     try {
+      // Tahap 4, item 2 — gerbang token SEBELUM memanggil
+      // get-public-invoice-details: bila faktur ini punya token aktif dan
+      // ?token= tidak cocok, jangan fetch/render apa pun. Bila function
+      // belum di-deploy / gagal dipanggil, verifyPublicAccessToken
+      // mengembalikan legacy (link lama tetap jalan). Token juga diteruskan
+      // ke get-public-invoice-details sebagai pertahanan lapis kedua.
+      const token = new URLSearchParams(window.location.search).get('token');
+      const verification = await verifyPublicAccessToken(supabase, 'invoice', id, token);
+      if (!verification.valid) {
+        setTokenInvalid(true);
+        setInvoice(null);
+        setLoading(false);
+        return;
+      }
       const { data, error } = await supabase.functions.invoke('get-public-invoice-details', {
-        body: { invoiceId: id },
+        body: { invoiceId: id, token: token ?? null },
       });
       if (error) throw error;
       setInvoice(data);
@@ -113,6 +131,7 @@ const PublicInvoiceView = () => {
 
   useEffect(() => {
     setLoading(true);
+    setTokenInvalid(false);
     fetchInvoice();
   }, [id]);
 
@@ -123,16 +142,27 @@ const PublicInvoiceView = () => {
     setIsGeneratingPDF(false);
   };
 
-  const subtotal = useMemo(() => calculateSubtotal(invoice?.invoice_items || []), [invoice]);
+  const isPartnerService = useMemo(() => {
+    if (!invoice) return false;
+    return (invoice.terms || '').includes('[CATEGORY:partner_service]');
+  }, [invoice]);
+
+  // K11: subtotal hanya dari item yang ditagihkan (tanpa unit bawaan toko).
+  const subtotal = useMemo(() => calculateBillableSubtotal(invoice?.invoice_items || [], isPartnerService), [invoice, isPartnerService]);
   const discountAmount = useMemo(() => invoice?.discount_amount || 0, [invoice]);
   const taxAmount = useMemo(() => invoice?.tax_amount || 0, [invoice]);
   const total = useMemo(() => calculateTotal(subtotal, discountAmount, taxAmount), [subtotal, discountAmount, taxAmount]);
-  
+
   const settledPayments = useMemo(
     () => invoice?.payments?.filter(p => p.status === 'Lunas').reduce((acc, p) => acc + p.amount, 0) || 0,
     [invoice]
   );
-  const totalPaid = useMemo(() => settledPayments, [settledPayments]);
+  // K10: DP ikut dihitung sebagai sudah dibayar — sama seperti rumus
+  // create-midtrans-transaction (settled + DP).
+  const totalPaid = useMemo(
+    () => settledPayments + (Number(invoice?.down_payment_amount) || 0),
+    [settledPayments, invoice]
+  );
 
   const balanceDue = useMemo(() => Math.max(0, total - totalPaid), [total, totalPaid]);
 
@@ -225,6 +255,7 @@ const PublicInvoiceView = () => {
   };
 
   if (loading) return <div className="container mx-auto p-8"><Skeleton className="h-96 w-full" /></div>;
+  if (tokenInvalid) return <div className="container mx-auto p-8 text-center"><h1>Link tidak valid atau sudah kedaluwarsa.</h1><p className="text-sm text-muted-foreground mt-2">Tautan faktur ini memerlukan link bertoken yang masih berlaku. Minta tautan baru kepada pemilik usaha.</p></div>;
   if (!invoice) return <div className="container mx-auto p-8 text-center"><h1>Faktur tidak ditemukan atau tidak valid.</h1></div>;
 
   return (
@@ -288,7 +319,7 @@ const PublicInvoiceView = () => {
         </Button>
       </div>
       <Card ref={invoiceRef} className="max-w-4xl mx-auto shadow-lg">
-        <CardHeader className="bg-gray-50 p-8 rounded-t-lg">
+        <CardHeader className="bg-gray-50 p-6 sm:p-8 rounded-t-lg">
           <div className="flex justify-between items-start">
             <div>
               <h1 className="text-2xl font-bold text-gray-800">{invoice.from_company}</h1>
@@ -305,15 +336,17 @@ const PublicInvoiceView = () => {
             </div>
           </div>
         </CardHeader>
-        <CardContent className="p-8 space-y-8">
-          <div className="grid grid-cols-2 gap-8">
+        <CardContent className="p-6 sm:p-8 space-y-8">
+          {/* S14, Tahap 3: 1 kolom di HP seperti PublicQuoteView (dulu grid-cols-2 tetap). */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 sm:gap-8">
             <div>
               <h3 className="font-semibold text-gray-500 mb-2 text-sm">Ditagihkan Kepada:</h3>
               <p className="font-bold">{invoice.to_client}</p>
-              <p className="text-sm">{invoice.to_address}</p>
-              <p className="text-sm">{invoice.to_phone}</p>
+              {/* K8, Tahap 3: telepon & alamat klien dimasking di halaman publik. */}
+              <p className="text-sm">{maskAddress(invoice.to_address)}</p>
+              <p className="text-sm">{maskPhoneNumber(invoice.to_phone)}</p>
             </div>
-            <div className="text-right">
+            <div className="sm:text-right">
                 <h3 className="font-semibold text-gray-500 mb-2 text-sm">Jatuh Tempo:</h3>
                 <p className="text-sm">{safeFormat(invoice.due_date, 'PPP')}</p>
             </div>

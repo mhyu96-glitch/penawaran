@@ -35,7 +35,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Progress } from '@/components/ui/progress';
-import { cn, formatCurrency, isDateBeforeToday } from '@/lib/utils';
+import { cn, formatCurrency, isDateBeforeToday, firstJoin } from '@/lib/utils';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 
 type InvoiceItem = {
@@ -228,7 +228,7 @@ const ProjectCalendar = () => {
 
       setEvents(newEvents);
       if (allProjectsRes.data) {
-        setAllOngoingProjects(allProjectsRes.data as ProjectData[]);
+        setAllOngoingProjects((allProjectsRes.data as any[]).map((proj) => ({ ...proj, clients: firstJoin(proj.clients) })) as ProjectData[]);
       }
     } catch (err) {
       console.error('Error fetching calendar events:', err);
@@ -271,6 +271,7 @@ const ProjectCalendar = () => {
     let paidInvoicesAmount = 0;
     let quotesCount = 0;
     let quotesAmount = 0;
+    let activeProjectsCount = 0;
 
     events.forEach(event => {
       if (event.type === 'invoice') {
@@ -285,6 +286,11 @@ const ProjectCalendar = () => {
       } else if (event.type === 'quote') {
         quotesCount++;
         quotesAmount += event.amount;
+      } else if (event.type === 'project') {
+        // Proyek yang dibuat pada bulan yang sedang ditampilkan (event
+        // proyek berasal dari query projects dengan created_at di interval
+        // bulan ini).
+        activeProjectsCount++;
       }
     });
 
@@ -295,6 +301,7 @@ const ProjectCalendar = () => {
       paidInvoicesAmount,
       quotesCount,
       quotesAmount,
+      activeProjectsCount,
       ongoingProjectsCount: allOngoingProjects.length,
     };
   }, [events, allOngoingProjects]);

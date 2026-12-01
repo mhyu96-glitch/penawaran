@@ -48,8 +48,11 @@ const Settings = () => {
   const [waQuoteTemplate, setWaQuoteTemplate] = useState('');
 
   // Midtrans Settings
+  // Server key TIDAK lagi disimpan di kolom profiles (S6, Tahap 1):
+  // satu-satunya sumber adalah Supabase secret MIDTRANS_SERVER_KEY yang
+  // dibaca Edge Function via Deno.env.get. Client key (publik) dan mode
+  // produksi tetap disimpan di profiles.
   const [midtransClientKey, setMidtransClientKey] = useState('');
-  const [midtransServerKey, setMidtransServerKey] = useState('');
   const [midtransIsProduction, setMidtransIsProduction] = useState(false);
 
   useEffect(() => {
@@ -79,7 +82,6 @@ const Settings = () => {
           setWaInvoiceTemplate(data.whatsapp_invoice_template || 'Halo {client_name}, saya ingin mengonfirmasi pembayaran untuk Faktur #{number} sebesar {amount}. Berikut saya lampirkan bukti transfernya.');
           setWaQuoteTemplate(data.whatsapp_quote_template || 'Halo {client_name}, berikut adalah penawaran #{number} perihal {title}. Silakan tinjau detailnya melalui tautan berikut: {link}');
           setMidtransClientKey(data.midtrans_client_key || '');
-          setMidtransServerKey(data.midtrans_server_key || '');
           setMidtransIsProduction(data.midtrans_is_production || false);
         }
       } catch (err) {
@@ -151,7 +153,6 @@ const Settings = () => {
           whatsapp_invoice_template: waInvoiceTemplate,
           whatsapp_quote_template: waQuoteTemplate,
           midtrans_client_key: midtransClientKey,
-          midtrans_server_key: midtransServerKey,
           midtrans_is_production: midtransIsProduction,
         })
         .eq('id', user.id);
@@ -601,17 +602,12 @@ const Settings = () => {
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="serverKey" className="text-xs font-bold text-foreground">Server Key</Label>
-                    <div className="relative">
-                      <Key className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                      <Input 
-                        id="serverKey" 
-                        type="password"
-                        value={midtransServerKey} 
-                        onChange={(e) => setMidtransServerKey(e.target.value)} 
-                        placeholder={midtransIsProduction ? "Mid-server-..." : "SB-Mid-server-..."}
-                        className="pl-9 rounded-xl h-10 text-xs bg-background font-mono"
-                      />
+                    <Label className="text-xs font-bold text-foreground">Server Key</Label>
+                    <div className="p-3.5 rounded-xl border border-border/80 bg-muted/20 text-[11px] leading-relaxed text-muted-foreground">
+                      Server Key <strong className="text-foreground">tidak lagi disimpan di sini</strong> (S6, Tahap 1).
+                      Atur sebagai Supabase secret <code className="font-mono font-bold text-foreground">MIDTRANS_SERVER_KEY</code> di
+                      Dashboard Supabase → Edge Functions → Secrets; Edge Function membacanya langsung dari sana.
+                      Kolom lama di database dihapus lewat migrasi <code className="font-mono">20261202000001_remove_midtrans_server_key.sql</code>.
                     </div>
                   </div>
                 </div>

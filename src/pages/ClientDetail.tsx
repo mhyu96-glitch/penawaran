@@ -10,7 +10,7 @@ import {
   ArrowLeft, Mail, Phone, MapPin, UserCircle, DollarSign, Save, Share2, 
   Receipt, FileText, CheckCircle2, Clock, AlertTriangle, TrendingUp, 
   ExternalLink, PlusCircle, MessageSquare, Eye, Pencil, RefreshCw,
-  CreditCard, Calendar, ArrowUpRight
+  CreditCard, Calendar, ArrowUpRight, Building2
 } from 'lucide-react';
 import { Client } from './ClientList';
 import { Badge } from '@/components/ui/badge';
@@ -316,7 +316,7 @@ const ClientDetail = () => {
 
         <div className="flex items-center gap-2 flex-wrap">
           <Button 
-            onClick={fetchClientFullDetails} 
+            onClick={() => fetchClientFullDetails()} 
             variant="outline" 
             size="sm" 
             className="rounded-xl text-xs font-semibold"

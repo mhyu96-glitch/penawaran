@@ -48,6 +48,7 @@ type ProjectDetails = {
   name: string;
   description: string | null;
   status: string;
+  client_id: string | null;
   clients: { name: string; phone?: string | null } | null;
   budget: number;
 };

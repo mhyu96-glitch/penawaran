@@ -1,17 +1,62 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0'
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+import { getCorsHeaders } from '../_shared/cors.ts'
+
+// Tahap 4, item 2 — gerbang token link publik (inline, semantik sama seperti
+// Edge Function verify-public-token). Dipakai sebagai pertahanan lapis kedua
+// di balik gerbang yang sama di PublicInvoiceView: bila faktur ini punya
+// token aktif, `token` wajib cocok; bila belum punya token aktif, link UUID
+// lama tetap jalan (jendela kompatibilitas). Bila tabel token belum ada
+// (migrasi 20261202000004 belum diterapkan) atau query gagal, jangan blokir
+// — kembalikan true (legacy) dan catat di log server. Token yang tidak
+// cocok dibalas dengan 404 generik yang SAMA seperti faktur tidak ditemukan,
+// supaya tidak membocorkan keberadaan faktur/token.
+async function isPublicTokenValid(
+  supabaseAdmin: ReturnType<typeof createClient>,
+  invoiceId: string,
+  token: unknown,
+): Promise<boolean> {
+  try {
+    const { data: rows, error } = await supabaseAdmin
+      .from('public_access_tokens')
+      .select('token_hash, expires_at')
+      .eq('document_type', 'invoice')
+      .eq('document_id', invoiceId)
+      .is('revoked_at', null)
+    if (error) {
+      console.error('get-public-invoice-details: gagal membaca token:', error)
+      return true
+    }
+    const now = Date.now()
+    const active = (rows ?? []).filter((row) => {
+      if (!row.expires_at) return true
+      const t = Date.parse(row.expires_at as string)
+      return !Number.isNaN(t) && t > now
+    })
+    if (active.length === 0) return true
+    if (typeof token !== 'string' || token.length === 0) return false
+    const digest = await crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(token),
+    )
+    const tokenHash = [...new Uint8Array(digest)]
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+    return active.some((row) => String(row.token_hash) === tokenHash)
+  } catch (e) {
+    console.error('get-public-invoice-details: error verifikasi token:', e)
+    return true
+  }
 }
 
 Deno.serve(async (req) => {
+  const corsHeaders = getCorsHeaders(req)
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders })
   }
 
   try {
-    const { invoiceId } = await req.json()
+    const { invoiceId, token } = await req.json()
     if (!invoiceId) {
       return new Response(JSON.stringify({ error: 'invoiceId is required' }), {
         status: 400,
@@ -31,6 +76,17 @@ Deno.serve(async (req) => {
       .single()
 
     if (invoiceError || !invoice) {
+        return new Response(JSON.stringify({ error: 'Invoice not found' }), {
+            status: 404,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        })
+    }
+
+    // Tahap 4, item 2: token tidak cocok -> 404 generik yang sama seperti
+    // faktur tidak ditemukan (jangan bocorkan keberadaan faktur/token).
+    // Cek ini SEBELUM log aktivitas, supaya percobaan yang diblokir tidak
+    // tercatat sebagai "dilihat".
+    if (!(await isPublicTokenValid(supabaseAdmin, invoiceId, token))) {
         return new Response(JSON.stringify({ error: 'Invoice not found' }), {
             status: 404,
             headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -74,7 +130,11 @@ Deno.serve(async (req) => {
     })
 
   } catch (e) {
-    return new Response(JSON.stringify({ error: e.message }), {
+    // M3, Tahap 3: jangan kembalikan e.message mentah ke client (bisa
+    // membocorkan detail internal seperti nama kolom/tabel). Detail tetap
+    // di log server.
+    console.error('Edge function error:', e)
+    return new Response(JSON.stringify({ error: 'Terjadi kesalahan server.' }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     })

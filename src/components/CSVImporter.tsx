@@ -13,6 +13,7 @@ interface CSVImporterProps {
   type: 'clients' | 'items';
   onSuccess: () => void;
   triggerButtonText?: string;
+  className?: string;
 }
 
 const TEMPLATES = {

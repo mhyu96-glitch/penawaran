@@ -190,8 +190,14 @@ const InvoiceList = () => {
           user_id: user?.id,
           payment_date: new Date().toISOString(),
           payment_method: 'Pelunasan Manual',
+          // K13: status disamakan ke 'Lunas' (sebelumnya 'Completed' yang tidak
+          // dihitung InvoiceView/PublicInvoiceView — keduanya memfilter
+          // status === 'Lunas'). Kolom amount WAJIB diisi karena InvoiceView
+          // menjumlah p.amount; amount_paid dipertahankan untuk laporan yang
+          // memakai p.amount ?? p.amount_paid.
+          amount: calculateInvoiceTotal(invoice),
           amount_paid: calculateInvoiceTotal(invoice),
-          status: 'Completed',
+          status: 'Lunas',
           notes: 'Pembayaran pelunasan manual'
         });
 
@@ -528,7 +534,7 @@ const InvoiceList = () => {
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
             <Button 
-              onClick={fetchInvoices} 
+              onClick={() => fetchInvoices()} 
               variant="outline" 
               size="sm"
               className="h-10 rounded-xl bg-slate-900/80 hover:bg-slate-800 text-slate-200 border-slate-700/80 hover:border-slate-600 transition-all shadow-md active:scale-95 px-3 text-xs"
@@ -791,7 +797,7 @@ const InvoiceList = () => {
 
                         {/* Quick Action Buttons */}
                         <div className="flex items-center gap-1">
-                          <Button asChild variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-muted-foreground hover:text-foreground">
+                          <Button asChild variant="ghost" size="icon" className="h-10 w-10 rounded-lg text-muted-foreground hover:text-foreground" aria-label="Lihat faktur">
                             <Link to={`/invoice/${invoice.id}`} title="Lihat">
                               <Eye className="h-4 w-4" />
                             </Link>
@@ -802,18 +808,18 @@ const InvoiceList = () => {
                               variant="ghost" 
                               size="icon" 
                               onClick={() => showPaymentDialog(invoice)}
-                              className="h-8 w-8 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                              title="Tandai Lunas"
+                              className="h-10 w-10 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                              title="Tandai Lunas" aria-label="Tandai faktur lunas"
                             >
                               <CheckCircle className="h-4 w-4" />
                             </Button>
                           ) : (
-                            <div className="w-8 h-8 flex items-center justify-center text-emerald-500/40">
+                            <div className="w-10 h-10 flex items-center justify-center text-emerald-500/40">
                               <Check className="h-4 w-4" />
                             </div>
                           )}
 
-                          <Button asChild variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-muted-foreground">
+                          <Button asChild variant="ghost" size="icon" className="h-10 w-10 rounded-lg text-muted-foreground" aria-label="Edit faktur">
                             <Link to={`/invoice/edit/${invoice.id}`} title="Edit">
                               <Pencil className="h-4 w-4" />
                             </Link>
@@ -823,15 +829,15 @@ const InvoiceList = () => {
                             variant="ghost" 
                             size="icon" 
                             onClick={() => handleDuplicateInvoice(invoice.id)}
-                            className="h-8 w-8 rounded-lg text-muted-foreground"
-                            title="Duplikat"
+                            className="h-10 w-10 rounded-lg text-muted-foreground"
+                            title="Duplikat" aria-label="Duplikat faktur"
                           >
                             <Copy className="h-4 w-4" />
                           </Button>
 
                           <AlertDialog>
                             <AlertDialogTrigger asChild>
-                              <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-rose-500">
+                              <Button variant="ghost" size="icon" className="h-10 w-10 rounded-lg text-rose-500" aria-label="Hapus faktur">
                                 <Trash2 className="h-4 w-4" />
                               </Button>
                             </AlertDialogTrigger>
@@ -965,8 +971,8 @@ const InvoiceList = () => {
                                 asChild 
                                 variant="ghost" 
                                 size="icon" 
-                                className="h-8 w-8 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-colors" 
-                                title="Lihat Detail Faktur"
+                                className="h-10 w-10 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-colors" 
+                                title="Lihat Detail Faktur" aria-label="Lihat Detail Faktur"
                               >
                                 <Link to={`/invoice/${invoice.id}`}>
                                   <Eye className="h-4 w-4" />
@@ -979,13 +985,13 @@ const InvoiceList = () => {
                                   variant="ghost" 
                                   size="icon" 
                                   onClick={() => showPaymentDialog(invoice)}
-                                  className="h-8 w-8 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 border border-emerald-500/20 transition-colors"
-                                  title="Tandai Sebagai Lunas"
+                                  className="h-10 w-10 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 border border-emerald-500/20 transition-colors"
+                                  title="Tandai Sebagai Lunas" aria-label="Tandai Sebagai Lunas"
                                 >
                                   <CheckCircle className="h-4 w-4" />
                                 </Button>
                               ) : (
-                                <div className="w-8 h-8 shrink-0 flex items-center justify-center text-emerald-500/40" title="Sudah Lunas">
+                                <div className="w-10 h-10 shrink-0 flex items-center justify-center text-emerald-500/40" title="Sudah Lunas">
                                   <Check className="h-4 w-4" />
                                 </div>
                               )}
@@ -995,8 +1001,8 @@ const InvoiceList = () => {
                                 asChild 
                                 variant="ghost" 
                                 size="icon" 
-                                className="h-8 w-8 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-colors" 
-                                title="Edit Faktur"
+                                className="h-10 w-10 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-colors" 
+                                title="Edit Faktur" aria-label="Edit Faktur"
                               >
                                 <Link to={`/invoice/edit/${invoice.id}`}>
                                   <Pencil className="h-4 w-4" />
@@ -1008,8 +1014,8 @@ const InvoiceList = () => {
                                 variant="ghost" 
                                 size="icon" 
                                 onClick={() => handleDuplicateInvoice(invoice.id)}
-                                className="h-8 w-8 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-colors"
-                                title="Duplikat Faktur Ini"
+                                className="h-10 w-10 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-colors"
+                                title="Duplikat Faktur Ini" aria-label="Duplikat Faktur Ini"
                               >
                                 <Copy className="h-4 w-4" />
                               </Button>
@@ -1020,8 +1026,8 @@ const InvoiceList = () => {
                                   <Button 
                                     variant="ghost" 
                                     size="icon" 
-                                    className="h-8 w-8 rounded-lg text-rose-500 hover:text-rose-600 hover:bg-rose-500/10 transition-colors" 
-                                    title="Hapus Faktur"
+                                    className="h-10 w-10 rounded-lg text-rose-500 hover:text-rose-600 hover:bg-rose-500/10 transition-colors" 
+                                    title="Hapus Faktur" aria-label="Hapus Faktur"
                                   >
                                     <Trash2 className="h-4 w-4" />
                                   </Button>

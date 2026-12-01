@@ -1,3 +1,18 @@
+/**
+ * @deprecated — DEAD CODE, JANGAN DIKEMBANGKAN (Tahap 2, S7).
+ *
+ * File ini TIDAK dipakai aplikasi: grep 2026-12-02 di seluruh `src/` +
+ * `App.tsx` menemukan NOL importir. Halaman-halaman melakukan query
+ * Supabase langsung (mis. `Dashboard.tsx`, `InvoiceList.tsx`).
+ * Sengaja TIDAK dihapus: isinya adalah referensi logika lama, dan
+ * penghapusan buta berisiko bila ada pemakaian dinamis yang tidak
+ * tertangkap grep. Perhatian bila dihidupkan kembali: tipe status di sini
+ * masih Inggris ('draft' | 'sent' | 'paid') sementara halaman memakai
+ * status Indonesia ('Draf' / 'Terkirim' / 'Lunas' / 'Jatuh Tempo'), dan
+ * `recordPayment` membandingkan `amount_paid >= grand_total` — kolom
+ * `grand_total`/`amount_paid` tidak pernah ditulis DocumentGenerator,
+ * jadi fungsi itu tidak akan pernah menandai lunas dengan benar.
+ */
 import { supabase } from '@/integrations/supabase/client';
 
 export interface InvoiceItem {

@@ -10,11 +10,12 @@ import { Trash2, PlusCircle, Calendar as CalendarIcon, Library, FileEdit, FilePl
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Calendar } from "@/components/ui/calendar";
 import { parseISO } from "date-fns";
-import { cn, safeFormat, formatCurrency, calculateSubtotal, calculateTotal, calculateItemTotal } from "@/lib/utils";
+import { cn, safeFormat, formatCurrency, calculateBillableSubtotal, calculateTotal, calculateItemTotal, isStoreUnitItem, parseDotsToNumber } from "@/lib/utils";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/SessionContext";
 import { showError, showSuccess } from "@/utils/toast";
 import { convertQuoteToInvoice } from "@/utils/quoteToInvoice";
+import { isUniqueViolation, generateDocNumber, MAX_NUMBER_RETRIES } from "@/utils/documentNumbers";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Client } from "@/pages/ClientList";
@@ -83,10 +84,11 @@ const formatNumberWithDots = (val: number | string | undefined | null): string =
   return new Intl.NumberFormat('id-ID').format(num);
 };
 
-const parseDotsToNumber = (val: string): number => {
-  const clean = val.replace(/\D/g, '');
-  return clean === '' ? 0 : parseInt(clean, 10);
-};
+// M1, Tahap 3: parse angka disamakan ke parseDotsToNumber dari @/lib/utils
+// (parseFloat, koma desimal dipertahankan). Definisi lokal lama memakai
+// parseInt setelah membuang SEMUA non-digit — "1.000,50" dibaca 100050,
+// sementara utils membacanya 1000.5. Definisi lokal dihapus; semua pemakaian
+// di file ini kini memakai versi utils yang diimpor di atas.
 
 const safeUUID = (): string => {
   try {
@@ -135,46 +137,12 @@ const SortableItemRow = ({
 
   const isSectionHeader = Number(item.quantity) === 0;
 
-  // Determine if this item is a store unit (non-tagihan)
+  // Determine if this item is a store unit (non-tagihan).
+  // Satu sumber kebenaran: isStoreUnitItem di @/lib/utils (dipakai juga
+  // untuk subtotal, supaya angka baris '-' dan subtotal selalu konsisten).
   const isStoreUnit = useMemo(() => {
-    if (isSectionHeader) return false;
-    // In standard / personal mode, items are never store units
-    if (docCategory !== 'partner_service') return false;
-
-    if (item.is_store_unit) return true;
-
-    const desc = (item.description || '').toLowerCase();
-    if (
-      desc.includes('bawaan toko') || 
-      desc.includes('non-tagihan') || 
-      desc.includes('unit toko') || 
-      desc.includes('dari toko') ||
-      desc.includes('supply toko') ||
-      desc.includes('disediakan toko')
-    ) {
-      return true;
-    }
-
-    if (allItems) {
-      for (let i = index - 1; i >= 0; i--) {
-        if (Number(allItems[i].quantity) === 0) {
-          const headerDesc = (allItems[i].description || '').toLowerCase();
-          if (
-            headerDesc.includes('disediakan') ||
-            headerDesc.includes('toko') ||
-            headerDesc.includes('non-tagihan') ||
-            headerDesc.includes('bawaan') ||
-            headerDesc.includes('material partner')
-          ) {
-            return true;
-          }
-          break;
-        }
-      }
-    }
-
-    return false;
-  }, [item, index, allItems, isSectionHeader, docCategory]);
+    return isStoreUnitItem(item, allItems, index, docCategory === 'partner_service');
+  }, [item, index, allItems, docCategory]);
 
   // COMPACT & BALANCED MOBILE CARD VIEW
   if (isMobile) {
@@ -523,7 +491,10 @@ const DocumentGenerator = ({ docType }: DocumentGeneratorProps) => {
         expiryLabel: 'Berlaku Hingga',
         navigateTo: (docId: string) => `/quote/${docId}`,
         fields: ['quote_number', 'created_at', 'valid_until'],
-        statuses: ['Draf', 'Terkirim', 'Diterima', 'Ditolak'],
+        // 'Kedaluwarsa' ditulis cron quote-expiry-check (S4, Tahap 2) — harus
+        // ada di daftar supaya form edit tidak tampil kosong untuk penawaran
+        // yang sudah kedaluwarsa.
+        statuses: ['Draf', 'Terkirim', 'Diterima', 'Ditolak', 'Kedaluwarsa'],
         icon: FileEdit
       };
     } else {
@@ -982,7 +953,11 @@ const DocumentGenerator = ({ docType }: DocumentGeneratorProps) => {
     }
   };
 
-  const subtotal = useMemo(() => calculateSubtotal(items), [items]);
+  // K11: subtotal hanya dari item yang ditagihkan (tanpa unit bawaan toko).
+  // Boolean dihitung sekali di sini (di luar cabang JSX yang me-narrow
+  // docCategory) supaya bisa dipakai juga di ProfitAnalysisCard di bawah.
+  const isPartnerServiceDoc = docCategory === 'partner_service';
+  const subtotal = useMemo(() => calculateBillableSubtotal(items, isPartnerServiceDoc), [items, isPartnerServiceDoc]);
   const total = useMemo(() => calculateTotal(subtotal, discountAmount, taxAmount), [subtotal, discountAmount, taxAmount]);
 
   // Initial calculation of percentage if downPaymentAmount is present
@@ -1037,6 +1012,21 @@ const DocumentGenerator = ({ docType }: DocumentGeneratorProps) => {
   const handleSubmit = async () => {
     if (!user) return;
     setIsSubmitting(true);
+
+    // K12: tolak simpan bila nama klien kosong atau semua item kosong.
+    // Dicek SEBELUM auto-create klien, supaya submit tidak valid tidak
+    // meninggalkan klien "hantu" di tabel clients.
+    if (!toClient || !toClient.trim()) {
+      showError('Nama klien wajib diisi sebelum menyimpan dokumen.');
+      setIsSubmitting(false);
+      return;
+    }
+    const filledItems = items.filter(item => item.description && item.description.trim());
+    if (filledItems.length === 0) {
+      showError('Tambahkan minimal satu item pekerjaan sebelum menyimpan dokumen.');
+      setIsSubmitting(false);
+      return;
+    }
 
     let finalClientId = selectedClientId;
 
@@ -1105,13 +1095,33 @@ const DocumentGenerator = ({ docType }: DocumentGeneratorProps) => {
         return; 
       }
     } else {
-      const { data, error } = await supabase.from(config.table).insert(docPayload).select().single();
-      if (error || !data) { 
-        showError(`Gagal membuat ${config.title}.`); 
-        setIsSubmitting(false); 
-        return; 
+      // S5: bila nomor dokumen bentrok (unique constraint 23505), generate
+      // ulang nomor dengan suffix acak lalu coba lagi (maks. 5 percobaan).
+      // Nomor awal dari count+1 tetap dipakai untuk percobaan pertama.
+      let insertedDoc: any = null;
+      let insertError: any = null;
+      for (let attempt = 0; attempt < MAX_NUMBER_RETRIES && !insertedDoc; attempt++) {
+        if (attempt > 0) {
+          const freshNumber = docType === 'quote'
+            ? generateBorneoQuoteNumber()
+            : generateDocNumber(config.numberPrefix, new Date().toISOString().slice(2, 7).replace('-', ''));
+          docPayload[config.fields[0]] = freshNumber;
+          setDocNumber(freshNumber);
+        }
+        const res = await supabase.from(config.table).insert(docPayload).select().single();
+        insertError = res.error;
+        if (res.error) {
+          if (isUniqueViolation(res.error)) continue;
+          break;
+        }
+        insertedDoc = res.data;
       }
-      currentDocId = data.id;
+      if (insertError || !insertedDoc) {
+        showError(`Gagal membuat ${config.title}.`);
+        setIsSubmitting(false);
+        return;
+      }
+      currentDocId = insertedDoc.id;
       createdNewDocument = true;
     }
 
@@ -1704,7 +1714,7 @@ const DocumentGenerator = ({ docType }: DocumentGeneratorProps) => {
             <Accordion type="single" collapsible className="w-full">
               <AccordionItem value="profit-analysis" className="border rounded-2xl px-4 bg-muted/20">
                   <AccordionTrigger className="font-bold text-sm text-primary py-4 hover:no-underline"><div className="flex items-center gap-2"><TrendingUp className="h-4 w-4" /> Estimasi Profit & Analisis Margin (Live)</div></AccordionTrigger>
-                  <AccordionContent className="pb-4"><ProfitAnalysisCard items={items} discountAmount={discountAmount} taxAmount={taxAmount} type={docType === 'quote' ? 'Penawaran' : 'Faktur'}/></AccordionContent>
+                  <AccordionContent className="pb-4"><ProfitAnalysisCard items={items} discountAmount={discountAmount} taxAmount={taxAmount} type={docType === 'quote' ? 'Penawaran' : 'Faktur'} isPartnerService={isPartnerServiceDoc} /></AccordionContent>
               </AccordionItem>
             </Accordion>
           )}

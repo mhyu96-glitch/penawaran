@@ -11,11 +11,19 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { Mail, Copy, Smartphone, Check, Send, Sparkles } from 'lucide-react';
+import { Mail, Copy, Smartphone, Check, Send, Sparkles, Link2, ShieldCheck, ShieldOff } from 'lucide-react';
 import { showError, showSuccess } from '@/utils/toast';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/SessionContext';
-import { formatCurrency } from '@/lib/utils';
+import { formatCurrency, safeFormat } from '@/lib/utils';
+// Tahap 4, item 2 — link publik bertoken (token mentah hanya tampil sekali).
+import {
+  buildPublicUrl,
+  createPublicAccessToken,
+  listActivePublicAccessTokens,
+  revokePublicAccessTokens,
+  type PublicAccessTokenMeta,
+} from '@/utils/publicAccessToken';
 
 interface SendDocumentDialogProps {
   isOpen: boolean;
@@ -53,6 +61,14 @@ const SendDocumentDialog = ({
   const [message, setMessage] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [copied, setCopied] = useState(false);
+  // Tahap 4, item 2 — link bertoken. tokenUrl hanya berisi token mentah
+  // SEKALI setelah dibuat; menutup dialog membuangnya (tidak bisa dilihat
+  // lagi karena yang tersimpan di DB hanya hash). activeTokens hanya
+  // metadata (jumlah + kedaluwarsa), bukan nilai token.
+  const [tokenUrl, setTokenUrl] = useState<string | null>(null);
+  const [tokenCopied, setTokenCopied] = useState(false);
+  const [activeTokens, setActiveTokens] = useState<PublicAccessTokenMeta[]>([]);
+  const [tokenBusy, setTokenBusy] = useState(false);
 
   const buildBorneoWhatsAppMessage = () => {
     const typeLabel = docType === 'invoice' ? 'Faktur Tagihan' : 'Surat Penawaran Resmi';
@@ -71,6 +87,80 @@ const SendDocumentDialog = ({
       setMessage(buildBorneoWhatsAppMessage());
     }
   }, [isOpen, clientEmail, clientPhone, docNumber, docTitle, totalAmount, docType, clientName, publicLink, user]);
+
+  // Tahap 4, item 2 — muat ulang status link bertoken tiap kali dialog
+  // dibuka; token mentah yang pernah dibuat tidak pernah dimuat ulang.
+  const refreshActiveTokens = async () => {
+    try {
+      setActiveTokens(await listActivePublicAccessTokens(supabase, docType, docId));
+    } catch (err) {
+      // Tabel token belum ada (migrasi belum diterapkan) atau RLS menolak:
+      // jangan blokir dialog berbagi — pembuatan token akan menampilkan
+      // error yang jelas bila dicoba.
+      console.warn('Gagal memeriksa link bertoken:', err);
+      setActiveTokens([]);
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setTokenUrl(null);
+    setTokenCopied(false);
+    refreshActiveTokens();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, docId, docType]);
+
+  const handleCreateToken = async () => {
+    setTokenBusy(true);
+    try {
+      const rawToken = await createPublicAccessToken(supabase, docType, docId, 90);
+      setTokenUrl(buildPublicUrl(publicLink, rawToken));
+      showSuccess('Link bertoken dibuat. Salin sekarang — token tidak bisa dilihat lagi.');
+      await refreshActiveTokens();
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Gagal membuat link bertoken.');
+    } finally {
+      setTokenBusy(false);
+    }
+  };
+
+  const handleRevokeTokens = async () => {
+    setTokenBusy(true);
+    try {
+      const revoked = await revokePublicAccessTokens(supabase, docType, docId);
+      setTokenUrl(null);
+      setTokenCopied(false);
+      showSuccess(
+        revoked > 0
+          ? `Link bertoken dicabut (${revoked} link tidak lagi berlaku).`
+          : 'Tidak ada link bertoken aktif untuk dicabut.',
+      );
+      await refreshActiveTokens();
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Gagal mencabut link bertoken.');
+    } finally {
+      setTokenBusy(false);
+    }
+  };
+
+  const handleCopyTokenLink = () => {
+    if (!tokenUrl) return;
+    navigator.clipboard.writeText(tokenUrl);
+    setTokenCopied(true);
+    setTimeout(() => setTokenCopied(false), 2000);
+    showSuccess('Link bertoken berhasil disalin!');
+  };
+
+  // Kedaluwarsa terdekat dari token aktif; null berarti ada token aktif
+  // tanpa kedaluwarsa (atau tidak ada token aktif — pemakaian di UI sudah
+  // mengecek activeTokens.length dulu).
+  const activeTokenExpiry = activeTokens.length === 0
+    ? null
+    : activeTokens.some((t) => !t.expires_at)
+      ? null
+      : activeTokens
+          .map((t) => t.expires_at as string)
+          .sort()[0];
 
   const handleCopyLink = () => {
     navigator.clipboard.writeText(publicLink);
@@ -163,6 +253,55 @@ const SendDocumentDialog = ({
                         {copied ? <Check className="h-4 w-4 text-green-600" /> : <Copy className="h-4 w-4" />}
                     </Button>
                 </div>
+            </div>
+
+            {/* Tahap 4, item 2 — Link bertoken. Alur berbagi lama di atas/bawah
+                tidak diubah: tautan publik & pesan WhatsApp tetap memakai
+                link lama. Link bertoken adalah opsi tambahan yang lebih
+                aman: hanya pemegang token yang bisa membuka dokumen setelah
+                token pertama dibuat (link lama tanpa token jadi tidak
+                berlaku). */}
+            <div className="space-y-2 rounded-xl border border-border/70 bg-muted/20 p-3">
+                <Label className="flex items-center gap-1.5">
+                    <ShieldCheck className="h-4 w-4" /> Link Bertoken
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                    Link dengan token hanya bisa dibuka pemegang token. Setelah token pertama dibuat, tautan publik di atas tidak lagi bisa dibuka tanpa token.
+                </p>
+                {activeTokens.length > 0 && (
+                    <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                        Ada {activeTokens.length} link bertoken aktif
+                        {activeTokenExpiry
+                            ? ` • berlaku sampai ${safeFormat(activeTokenExpiry, 'd MMMM yyyy')}`
+                            : ' • ada yang tanpa kedaluwarsa'}
+                    </p>
+                )}
+                {tokenUrl ? (
+                    <>
+                        <div className="flex gap-2">
+                            <Input value={tokenUrl} readOnly className="bg-background" />
+                            <Button size="icon" variant="outline" onClick={handleCopyTokenLink}>
+                                {tokenCopied ? <Check className="h-4 w-4 text-green-600" /> : <Copy className="h-4 w-4" />}
+                            </Button>
+                        </div>
+                        <p className="text-xs font-semibold text-amber-600 dark:text-amber-400">
+                            Simpan/salin sekarang — token ini tidak bisa dilihat lagi setelah dialog ditutup.
+                        </p>
+                    </>
+                ) : (
+                    <Button variant="outline" size="sm" onClick={handleCreateToken} disabled={tokenBusy}>
+                        <Link2 className="mr-2 h-4 w-4" />
+                        {tokenBusy ? 'Membuat...' : 'Buat link bertoken'}
+                    </Button>
+                )}
+                {activeTokens.length > 0 && (
+                    <div>
+                        <Button variant="ghost" size="sm" onClick={handleRevokeTokens} disabled={tokenBusy} className="text-destructive hover:text-destructive">
+                            <ShieldOff className="mr-2 h-4 w-4" />
+                            {tokenBusy ? 'Memproses...' : 'Cabut link bertoken'}
+                        </Button>
+                    </div>
+                )}
             </div>
 
             <div className="relative">

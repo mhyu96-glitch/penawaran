@@ -44,12 +44,104 @@ export const calculateItemTotal = (quantity: number, price: number) => {
 };
 
 export const calculateSubtotal = (items: { quantity: number; unit_price: number }[]) => {
-  return items.reduce((acc, item) => acc + calculateItemTotal(item.quantity, item.unit_price), 0);
+  // M1, Tahap 3: bulatkan ke rupiah penuh — tanpa ini float 0.1×… bisa
+  // selisih Rp1 antara subtotal dan tampilan formatCurrency (yang membulatkan).
+  return Math.round(items.reduce((acc, item) => acc + calculateItemTotal(item.quantity, item.unit_price), 0));
 };
 
 export const calculateTotal = (subtotal: number, discount: number, tax: number) => {
-  return subtotal - (Number(discount) || 0) + (Number(tax) || 0);
+  return Math.round(subtotal - (Number(discount) || 0) + (Number(tax) || 0));
 };
+
+// --- Normalisasi join Supabase "to-one" (K9/S19, Tahap 1) ------------------
+// PostgREST mengembalikan join to-one (mis. clients(name) pada quotes)
+// sebagai OBJEK tunggal, tapi tipe hasil query Supabase tanpa generic
+// Database meng-infer-nya sebagai ARRAY — sehingga cast langsung ke tipe
+// lokal (`as Quote[]`) gagal TS2352 dan, lebih penting, akses
+// `row.clients.name` tanpa [0] bisa `undefined` di runtime bila bentuknya
+// ternyata array. Normalisasi ini menerima kedua bentuk dan selalu
+// mengembalikan objek tunggal (atau null bila kosong).
+export function firstJoin<T>(value: T | T[] | null | undefined): T | null {
+  if (Array.isArray(value)) return value[0] ?? null;
+  return value ?? null;
+}
+
+// --- Item "unit bawaan toko" (K11, Tahap 0) ---------------------------------
+// Item non-tagihan pada dokumen partner_service (jasa & akomodasi untuk toko /
+// mitra): unit/material disediakan toko, harganya TIDAK boleh masuk subtotal /
+// total yang ditagih. Satu-satunya sumber kebenaran deteksi ini — dipakai oleh
+// DocumentGenerator (tampilan baris + subtotal), ProfitAnalysisCard, dan
+// halaman view faktur/penawaran — supaya angka baris ('-') dan subtotal selalu
+// konsisten. Di mode standard item TIDAK PERNAH dianggap unit toko.
+// CATATAN: is_store_unit tidak tersimpan di DB (payload item di DocumentGenerator
+// tidak memuatnya), jadi saat item dimuat ulang dari DB deteksi mengandalkan
+// flag di state editor + kata kunci deskripsi + header seksi di atasnya.
+export type StoreUnitItemLike = {
+  description?: string | null;
+  quantity?: number | string | null;
+  unit_price?: number | string | null;
+  is_store_unit?: boolean | null;
+};
+
+const STORE_UNIT_KEYWORDS = [
+  'bawaan toko',
+  'non-tagihan',
+  'unit toko',
+  'dari toko',
+  'supply toko',
+  'disediakan toko',
+];
+
+const STORE_UNIT_SECTION_KEYWORDS = [
+  'disediakan',
+  'toko',
+  'non-tagihan',
+  'bawaan',
+  'material partner',
+];
+
+export function isStoreUnitItem(
+  item: StoreUnitItemLike,
+  allItems: StoreUnitItemLike[] | undefined,
+  index: number,
+  isPartnerService: boolean,
+): boolean {
+  // Header seksi (quantity 0) bukan item tagihan maupun unit toko.
+  if (Number(item.quantity) === 0) return false;
+  // Di mode standard / personal, item tidak pernah dianggap unit toko.
+  if (!isPartnerService) return false;
+
+  if (item.is_store_unit) return true;
+
+  const desc = (item.description || '').toLowerCase();
+  if (STORE_UNIT_KEYWORDS.some((kw) => desc.includes(kw))) return true;
+
+  // Warisan dari header seksi di atasnya ("Disediakan Toko", dsb.).
+  if (allItems) {
+    for (let i = index - 1; i >= 0; i--) {
+      if (Number(allItems[i].quantity) === 0) {
+        const headerDesc = (allItems[i].description || '').toLowerCase();
+        if (STORE_UNIT_SECTION_KEYWORDS.some((kw) => headerDesc.includes(kw))) {
+          return true;
+        }
+        break;
+      }
+    }
+  }
+
+  return false;
+}
+
+// Subtotal HANYA dari item yang ditagihkan (tanpa unit bawaan toko).
+export function calculateBillableSubtotal(
+  items: StoreUnitItemLike[],
+  isPartnerService: boolean,
+): number {
+  // M1, Tahap 3: sama seperti calculateSubtotal — bulatkan ke rupiah penuh.
+  return Math.round((items || [])
+    .filter((item, index) => !isStoreUnitItem(item, items, index, isPartnerService))
+    .reduce((acc, item) => acc + calculateItemTotal(item.quantity as number, item.unit_price as number), 0));
+}
 
 export const getCleanTerms = (terms?: string | null): string => {
   if (!terms) return '';
@@ -103,6 +195,31 @@ export const parseDotsToNumber = (val: string | number | null | undefined): numb
   const cleaned = String(val).replace(/\./g, '').replace(/,/g, '.');
   const num = parseFloat(cleaned);
   return isNaN(num) ? 0 : num;
+};
+
+// --- Masking data klien di halaman publik (K8, Tahap 3) ----------------------
+// Link publik bisa diteruskan siapa saja, jadi telepon & alamat klien tidak
+// boleh tampil lengkap. Telepon: 4 digit awal + **** + 4 digit akhir
+// (mis. 0812****7890). Alamat: hanya 2 segmen terakhir (kecamatan/kota bila
+// ada), bukan alamat lengkap. Alamat perusahaan (from_*) TIDAK dimasking —
+// itu alamat usaha yang memang dipublikasikan.
+export const maskPhoneNumber = (phone: string | null | undefined): string => {
+  if (!phone) return '';
+  const digits = phone.replace(/\D/g, '');
+  if (digits.length <= 4) return '****';
+  if (digits.length < 8) return `${digits.slice(0, 2)}****${digits.slice(-2)}`;
+  return `${digits.slice(0, 4)}****${digits.slice(-4)}`;
+};
+
+export const maskAddress = (address: string | null | undefined): string => {
+  if (!address) return '';
+  const parts = address.split(',').map((p) => p.trim()).filter(Boolean);
+  if (parts.length >= 2) return parts.slice(-2).join(', ');
+  const single = parts[0] ?? '';
+  // Satu segmen tanpa koma: tampilkan hanya bila tampak seperti nama kota
+  // (tanpa angka & pendek); bila tidak, samarkan total.
+  if (single && !/\d/.test(single) && single.length <= 30) return single;
+  return 'Alamat disamarkan';
 };
 
 // Safe fallback for crypto.randomUUID in non-secure or older web environments

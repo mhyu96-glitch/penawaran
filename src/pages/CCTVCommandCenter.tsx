@@ -682,6 +682,15 @@ const CCTVCommandCenter: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <Button
               size="sm"
+              asChild
+              className="h-9 rounded-xl text-xs font-extrabold bg-amber-500 hover:bg-amber-600 text-slate-950 gap-1.5 shadow-2xs"
+            >
+              <Link to="/cctv-nvr">
+                <Camera className="h-3.5 w-3.5" /> Smart NVR 10TB
+              </Link>
+            </Button>
+            <Button
+              size="sm"
               onClick={() => navigate('/quote/new?preset=paket-4-cctv')}
               className="h-9 rounded-xl text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white gap-1.5 shadow-2xs"
             >
@@ -866,27 +875,27 @@ const CCTVCommandCenter: React.FC = () => {
                       <Button
                         size="icon"
                         variant="ghost"
-                        className="h-7 w-7 rounded-lg"
+                        className="h-10 w-10 rounded-lg"
                         onClick={() => handleOpenAddModal(selectedProject)}
-                        title="Edit Detail Lengkap"
+                        title="Edit Detail Lengkap" aria-label="Edit Detail Lengkap"
                       >
                         <Edit3 className="h-3.5 w-3.5" />
                       </Button>
                       <Button
                         size="icon"
                         variant="ghost"
-                        className="h-7 w-7 rounded-lg text-rose-500 hover:text-rose-600"
+                        className="h-10 w-10 rounded-lg text-rose-500 hover:text-rose-600"
                         onClick={() => handleDeleteProject(selectedProject.id)}
-                        title="Hapus Proyek"
+                        title="Hapus Proyek" aria-label="Hapus Proyek"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>
                       <Button
                         size="icon"
                         variant="outline"
-                        className="h-7 w-7 rounded-lg border-border/80 bg-background/80 text-muted-foreground hover:text-foreground hover:bg-muted"
+                        className="h-10 w-10 rounded-lg border-border/80 bg-background/80 text-muted-foreground hover:text-foreground hover:bg-muted"
                         onClick={() => setIsInspectorOpen(false)}
-                        title="Tutup Panel Detail"
+                        title="Tutup Panel Detail" aria-label="Tutup Panel Detail"
                       >
                         <X className="h-3.5 w-3.5" />
                       </Button>
@@ -1271,7 +1280,165 @@ const CCTVCommandCenter: React.FC = () => {
           </div>
         </CardHeader>
 
-        <div className="overflow-x-auto">
+        {/* ========================================================================= */}
+        {/* S13, Tahap 3: KARTU MOBILE (block md:hidden) — tabel 7 kolom di bawah */}
+        {/* disembunyikan di HP; pola yang sama seperti QuoteListSimple/InvoiceList. */}
+        {/* ========================================================================= */}
+        <div className="block md:hidden divide-y divide-border/60">
+          {filteredInstallations.map((item) => {
+            const w = calculateWarrantyStatus(
+              item.installed_at,
+              item.warranty_months,
+              item.progress
+            );
+            return (
+              <div
+                key={item.id}
+                onClick={() => {
+                  setSelectedId(item.id);
+                  setIsInspectorOpen(true);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className="p-3.5 space-y-3 hover:bg-muted/20 transition-colors cursor-pointer"
+              >
+                {/* Nama proyek + wilayah */}
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <h4 className="font-bold text-sm text-foreground leading-snug break-words">
+                      {item.project_name}
+                    </h4>
+                    <p className="text-[11px] text-muted-foreground mt-0.5 break-words">
+                      {item.client_name}
+                      {item.client_phone ? (
+                        <span className="font-mono font-semibold text-teal-600 dark:text-teal-400">
+                          {' '}• {item.client_phone}
+                        </span>
+                      ) : null}
+                    </p>
+                  </div>
+                  <span className="inline-flex items-center gap-1 rounded-md border border-border/80 bg-muted/30 px-2 py-0.5 text-[10px] font-bold text-foreground leading-tight shrink-0">
+                    <MapPin className="h-2.5 w-2.5 text-teal-500 shrink-0" />
+                    <span>{item.city}</span>
+                  </span>
+                </div>
+
+                {/* Layanan & paket */}
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span
+                    className={cn(
+                      'inline-flex items-center rounded px-1.5 py-0 text-[9px] font-extrabold uppercase tracking-wider border',
+                      item.service_type === 'BUNDLING'
+                        ? 'bg-teal-500/10 text-teal-600 dark:text-teal-400 border-teal-500/25'
+                        : item.service_type === 'CCTV'
+                          ? 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/25'
+                          : 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/25'
+                    )}
+                  >
+                    {item.service_type}
+                  </span>
+                  <span className="text-[11px] font-medium text-muted-foreground break-words">
+                    {item.package_name}
+                  </span>
+                </div>
+
+                {/* Progres lapangan */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-extrabold">
+                    <span>
+                      {item.progress === 100 ? 'Selesai' : item.progress > 0 ? 'Proses' : 'Survei'}
+                    </span>
+                    <span className="tabular-nums text-foreground">{item.progress}%</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                    <div
+                      className={cn(
+                        'h-full rounded-full transition-all',
+                        item.progress === 100
+                          ? 'bg-emerald-500'
+                          : item.progress > 0
+                            ? 'bg-amber-500'
+                            : 'bg-rose-500'
+                      )}
+                      style={{ width: `${Math.max(8, item.progress)}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* Garansi + SN */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span
+                      className={cn(
+                        'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold border whitespace-nowrap',
+                        w.badgeClass
+                      )}
+                    >
+                      <span className={cn('h-1.5 w-1.5 rounded-full', w.dotColor)} />
+                      {w.badgeLabel}
+                    </span>
+                    <span className="text-[10.5px] text-muted-foreground">
+                      {item.installed_at ? (
+                        <span>
+                          Pasang: <strong className="text-foreground/85">{item.installed_at}</strong> • s/d {w.expiryDateFormatted}
+                        </span>
+                      ) : (
+                        <span>Aktif setelah 100%</span>
+                      )}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="inline-flex items-center gap-1 rounded border border-border/70 bg-muted/35 px-1.5 py-0.5 font-mono text-[10px] whitespace-nowrap">
+                      <span className="text-muted-foreground">NVR:</span>
+                      <strong className="text-foreground">{item.sn_nvr || '-'}</strong>
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded border border-border/70 bg-muted/35 px-1.5 py-0.5 font-mono text-[10px] whitespace-nowrap">
+                      <span className="text-muted-foreground">HDD:</span>
+                      <strong className="text-foreground">{item.sn_hdd || '-'}</strong>
+                    </span>
+                  </div>
+                </div>
+
+                {/* Aksi */}
+                <div
+                  className="flex items-center gap-1.5 pt-2 border-t border-border/40"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleSendWarrantyWA(item)}
+                    className="h-10 rounded-lg text-[11px] font-bold px-2.5 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
+                    aria-label={item.progress === 100 ? 'Kirim Info Serah Terima & Garansi via WhatsApp' : 'Kirim Update Progres via WhatsApp'}
+                  >
+                    <Phone className="h-3.5 w-3.5 mr-1" /> WA
+                  </Button>
+                  {item.progress !== 100 && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleCreateQuoteFromProject(item)}
+                      className="h-10 rounded-lg text-[11px] font-bold px-2.5"
+                      aria-label="Buat Surat Penawaran A4"
+                    >
+                      <FileText className="h-3.5 w-3.5 mr-1 text-teal-500" /> Quote
+                    </Button>
+                  )}
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    onClick={() => handleOpenAddModal(item)}
+                    className="h-10 w-10 rounded-lg ml-auto"
+                    aria-label="Edit Proyek"
+                  >
+                    <Edit3 className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <Table className="w-full">
             <TableHeader>
               <TableRow className="bg-muted/30 hover:bg-muted/30 border-b border-border/70">
@@ -1485,7 +1652,7 @@ const CCTVCommandCenter: React.FC = () => {
                           size="sm"
                           variant="outline"
                           onClick={() => handleSendWarrantyWA(item)}
-                          className="h-7 rounded-lg text-[10px] font-bold px-2 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
+                          className="h-10 rounded-lg text-[10px] font-bold px-2 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
                           title={item.progress === 100 ? 'Kirim Info Serah Terima & Garansi via WhatsApp' : 'Kirim Update Progres via WhatsApp'}
                         >
                           <Phone className="h-2.5 w-2.5 mr-1" /> WA
@@ -1495,7 +1662,7 @@ const CCTVCommandCenter: React.FC = () => {
                             size="sm"
                             variant="outline"
                             onClick={() => handleCreateQuoteFromProject(item)}
-                            className="h-7 rounded-lg text-[10px] font-bold px-2"
+                            className="h-10 rounded-lg text-[10px] font-bold px-2"
                             title="Buat Surat Penawaran A4"
                           >
                             <FileText className="h-2.5 w-2.5 mr-1 text-teal-500" /> Quote
@@ -1505,8 +1672,8 @@ const CCTVCommandCenter: React.FC = () => {
                           size="icon"
                           variant="ghost"
                           onClick={() => handleOpenAddModal(item)}
-                          className="h-7 w-7 rounded-lg"
-                          title="Edit Proyek"
+                          className="h-10 w-10 rounded-lg"
+                          title="Edit Proyek" aria-label="Edit Proyek"
                         >
                           <Edit3 className="h-3 w-3" />
                         </Button>

@@ -1,11 +1,9 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0'
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-}
+import { getCorsHeaders } from '../_shared/cors.ts'
 
 Deno.serve(async (req) => {
+  const corsHeaders = getCorsHeaders(req)
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders })
   }
@@ -56,7 +54,11 @@ Deno.serve(async (req) => {
     })
 
   } catch (e) {
-    return new Response(JSON.stringify({ error: e.message }), {
+    // M3, Tahap 3: jangan kembalikan e.message mentah ke client (bisa
+    // membocorkan detail internal seperti nama kolom/tabel). Detail tetap
+    // di log server.
+    console.error('Edge function error:', e)
+    return new Response(JSON.stringify({ error: 'Terjadi kesalahan server.' }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     })

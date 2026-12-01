@@ -10,7 +10,7 @@ import {
 import { AreaChart, Area, ResponsiveContainer, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import { Link } from 'react-router-dom';
 import { format, addDays, startOfDay, startOfMonth, endOfMonth, isValid, eachDayOfInterval } from 'date-fns';
-import { cn, formatCurrency, calculateSubtotal, calculateTotal, calculateItemTotal, isDateBeforeToday } from '@/lib/utils';
+import { cn, formatCurrency, calculateSubtotal, calculateTotal, calculateItemTotal, isDateBeforeToday, firstJoin } from '@/lib/utils';
 import { showSuccess, showError } from '@/utils/toast';
 
 // Glass Components
@@ -120,10 +120,10 @@ const DashboardGlass = () => {
         supabase.from('items').select('id, description, stock, min_stock_alert, unit').eq('user_id', user.id).eq('track_stock', true)
       ]);
 
-      if (!quoteRes.error) setQuotes(quoteRes.data as Quote[]);
+      if (!quoteRes.error) setQuotes(((quoteRes.data || []) as any[]).map((q) => ({ ...q, clients: firstJoin(q.clients) })) as Quote[]);
       if (!invoiceRes.error) setInvoices(invoiceRes.data as Invoice[]);
       if (!expenseRes.error) setExpenses(expenseRes.data as Expense[]);
-      if (!paymentRes.error) setPayments(paymentRes.data as Payment[]);
+      if (!paymentRes.error) setPayments(((paymentRes.data || []) as any[]).map((p) => ({ ...p, invoices: firstJoin(p.invoices) })) as Payment[]);
       if (profileRes.data) setRevenueGoal(profileRes.data.monthly_revenue_goal || 0);
       
       if (stockRes.data) {

@@ -20,7 +20,7 @@ import {
   Sparkles,
   Download
 } from 'lucide-react';
-import { safeFormat } from '@/lib/utils';
+import { safeFormat, maskAddress, maskPhoneNumber } from '@/lib/utils';
 import { calculateWarrantyStatus, WarrantyStatusInfo } from '@/services/cctvCommandService';
 import { jsPDF } from 'jspdf';
 import { DEFAULT_OWNER_SIGNATURE } from '@/utils/signature';
@@ -216,12 +216,16 @@ export default function PublicWarrantyView() {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.5);
       doc.setTextColor(71, 85, 105);
-      const clientPhoneStr = data.client_phone && data.client_phone.trim() && data.client_phone !== '-' 
-        ? `Kontak: ${data.client_phone}` 
+      // K8, Tahap 3: telepon & alamat klien dimasking — kartu garansi digital
+      // ini dibagikan lewat link publik yang bisa diteruskan siapa saja.
+      const clientPhoneStr = data.client_phone && data.client_phone.trim() && data.client_phone !== '-'
+        ? `Kontak: ${maskPhoneNumber(data.client_phone)}`
         : 'Kontak: Tercatat di Database';
       doc.text(clientPhoneStr, col1X, y + 15);
 
-      const addrStr = `Alamat: ${data.address_landmark || data.city || 'Samarinda, Kalimantan Timur'}`;
+      const addrStr = data.address_landmark
+        ? `Alamat: ${maskAddress(data.address_landmark)}`
+        : `Alamat: ${data.city || 'Samarinda, Kalimantan Timur'}`;
       const addrLines = doc.splitTextToSize(addrStr, 88);
       doc.text(addrLines.slice(0, 1)[0], col1X, y + 19);
 
@@ -234,7 +238,7 @@ export default function PublicWarrantyView() {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.5);
       doc.setTextColor(71, 85, 105);
-      doc.text(`Tanggal Instalasi   : ${data.installed_at || safeFormat(new Date(), 'dd MMMM yyyy')}`, col2X, y + 10.2);
+      doc.text(`Tanggal Instalasi   : ${data.installed_at || safeFormat(new Date().toISOString(), 'dd MMMM yyyy')}`, col2X, y + 10.2);
 
       doc.setFont('helvetica', 'bold');
       doc.setTextColor(15, 23, 42);
@@ -417,7 +421,7 @@ export default function PublicWarrantyView() {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.5);
       doc.setTextColor(71, 85, 105);
-      doc.text(`Samarinda, ${safeFormat(new Date(), 'dd MMMM yyyy')}`, signColX, y + 6, { align: 'center' });
+      doc.text(`Samarinda, ${safeFormat(new Date().toISOString(), 'dd MMMM yyyy')}`, signColX, y + 6, { align: 'center' });
       doc.text('Diterbitkan sah oleh,', signColX, y + 10.5, { align: 'center' });
 
       doc.setFont('helvetica', 'bold');
@@ -542,7 +546,7 @@ export default function PublicWarrantyView() {
                 <div>
                   <p className="text-xs text-slate-400 font-medium">Masa Berlaku Garansi Resmi</p>
                   <p className="text-sm sm:text-base font-bold text-white">
-                    {data.warranty_months || 12} Bulan Penuh ({warranty.daysRemaining > 0 ? `Sisa ${warranty.daysRemaining} Hari` : 'Sudah Berakhir'})
+                    {data.warranty_months || 12} Bulan Penuh ({warranty.status === 'pending' ? 'Belum ada tanggal pemasangan' : warranty.daysRemaining > 0 ? `Sisa ${warranty.daysRemaining} Hari` : 'Sudah Berakhir'})
                   </p>
                 </div>
               </div>
@@ -559,7 +563,7 @@ export default function PublicWarrantyView() {
                 <p className="font-bold text-sm text-white">{data.client_name}</p>
                 <p className="text-slate-400 flex items-start gap-1">
                   <MapPin className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
-                  <span>{data.address_landmark || data.city}</span>
+                  <span>{data.address_landmark ? maskAddress(data.address_landmark) : data.city}</span>
                 </p>
               </div>
 
@@ -568,7 +572,7 @@ export default function PublicWarrantyView() {
                 <p className="font-bold text-sm text-white">{data.package_name || 'Paket CCTV Borneo Etam'}</p>
                 <p className="text-slate-400 flex items-center gap-1">
                   <Calendar className="h-3.5 w-3.5 text-sky-400 shrink-0" />
-                  <span>Tgl Pasang: {data.installed_at || safeFormat(new Date(), 'dd MMMM yyyy')}</span>
+                  <span>Tgl Pasang: {data.installed_at || safeFormat(new Date().toISOString(), 'dd MMMM yyyy')}</span>
                 </p>
               </div>
             </div>

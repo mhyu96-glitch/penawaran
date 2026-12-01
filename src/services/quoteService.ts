@@ -1,3 +1,19 @@
+/**
+ * @deprecated — DEAD CODE, JANGAN DIKEMBANGKAN (Tahap 2, S7).
+ *
+ * File ini TIDAK dipakai aplikasi: grep 2026-12-02 di seluruh `src/` +
+ * `App.tsx` menemukan NOL importir. Halaman-halaman melakukan query
+ * Supabase langsung (mis. `Dashboard.tsx`, `QuoteListSimple.tsx`).
+ * Sengaja TIDAK dihapus (bukan dibiarkan begitu saja): isinya adalah
+ * referensi logika lama, dan penghapusan buta berisiko bila ada pemakaian
+ * dinamis yang tidak tertangkap grep. Bila suatu saat halaman dipindah ke
+ * service layer, file inilah yang harus dihidupkan kembali — tapi
+ * perhatikan: tipe status di sini masih Inggris ('draft' | 'sent' |
+ * 'accepted') sementara halaman memakai status Indonesia ('Draf' /
+ * 'Terkirim' / 'Diterima' / 'Ditolak'), dan `recordPayment` di
+ * invoiceService membandingkan kolom `grand_total`/`amount_paid` yang
+ * tidak pernah ditulis DocumentGenerator — jadi JANGAN pakai mentah-mentah.
+ */
 import { supabase } from '@/integrations/supabase/client';
 
 export interface QuoteItem {

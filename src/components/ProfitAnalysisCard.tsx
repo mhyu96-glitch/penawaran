@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { formatCurrency, calculateItemTotal, cn } from '@/lib/utils';
+import { formatCurrency, calculateItemTotal, isStoreUnitItem, cn } from '@/lib/utils';
 import { TrendingUp, Package, DollarSign, Wallet, Percent, ShieldCheck } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 
@@ -10,6 +10,9 @@ interface Item {
   unit?: string;
   unit_price: number;
   cost_price: number;
+  // Flag unit bawaan toko (non-tagihan). Tidak tersimpan di DB; diisi state
+  // editor (DocumentGenerator) atau dideteksi dari deskripsi/header seksi.
+  is_store_unit?: boolean;
 }
 
 type ItemAnalysis = Item & {
@@ -25,16 +28,24 @@ interface ProfitAnalysisCardProps {
   discountAmount: number;
   taxAmount: number;
   type: 'Penawaran' | 'Faktur';
+  // True bila dokumen mode partner_service (ada unit bawaan toko). Bila tidak
+  // dikirim (dipakai di halaman view), fallback: ada flag is_store_unit di item.
+  isPartnerService?: boolean;
 }
 
-const ProfitAnalysisCard = ({ items, discountAmount, type }: ProfitAnalysisCardProps) => {
+const ProfitAnalysisCard = ({ items, discountAmount, type, isPartnerService }: ProfitAnalysisCardProps) => {
   const analysis = useMemo(() => {
     let totalRevenue = 0;
     let totalCost = 0;
 
     // Filter out items with 0 quantity (Category Headers) and non-revenue/non-cost store units
+    // K11: unit bawaan toko (non-tagihan) tidak masuk pendapatan/biaya analisis.
+    const partnerMode = isPartnerService ?? (items || []).some((it) => Boolean(it.is_store_unit));
     const activeItems = (items || []).filter(
-      item => Number(item.quantity) > 0 && (Number(item.unit_price) > 0 || Number(item.cost_price || 0) > 0)
+      (item, index) =>
+        Number(item.quantity) > 0 &&
+        (Number(item.unit_price) > 0 || Number(item.cost_price || 0) > 0) &&
+        !isStoreUnitItem(item, items, index, partnerMode)
     );
 
     const groupedItems = activeItems.reduce<Map<string, ItemAnalysis>>((groups, item) => {

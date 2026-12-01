@@ -398,7 +398,7 @@ const ClientList = () => {
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
             <Button 
-              onClick={fetchClientsAndTransactions} 
+              onClick={() => fetchClientsAndTransactions()} 
               variant="outline" 
               size="sm"
               className="h-10 rounded-xl bg-slate-900/80 hover:bg-slate-800 text-slate-200 border-slate-700/80 hover:border-slate-600 transition-all shadow-md active:scale-95 px-3 text-xs"
@@ -717,8 +717,8 @@ const ClientList = () => {
                           {cleanPhone && (
                             <a
                               href={`tel:${cleanPhone}`}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-muted/50 hover:bg-muted text-muted-foreground active:scale-95"
-                              title="Telepon Langsung"
+                              className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-muted/50 hover:bg-muted text-muted-foreground active:scale-95"
+                              title="Telepon Langsung" aria-label="Telepon Langsung"
                             >
                               <PhoneCall className="h-3.5 w-3.5" />
                             </a>
@@ -727,8 +727,8 @@ const ClientList = () => {
                           {client.email && (
                             <a
                               href={`mailto:${client.email}`}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-muted/50 hover:bg-muted text-sky-400 active:scale-95"
-                              title="Kirim Email"
+                              className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-muted/50 hover:bg-muted text-sky-400 active:scale-95"
+                              title="Kirim Email" aria-label="Kirim Email"
                             >
                               <Mail className="h-3.5 w-3.5" />
                             </a>
@@ -922,8 +922,8 @@ const ClientList = () => {
                                 asChild 
                                 variant="ghost" 
                                 size="icon" 
-                                className="h-8 w-8 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-colors" 
-                                title="Lihat Detail Transaksi Klien"
+                                className="h-10 w-10 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-colors" 
+                                title="Lihat Detail Transaksi Klien" aria-label="Lihat Detail Transaksi Klien"
                               >
                                 <Link to={`/client/${client.id}`}>
                                   <Eye className="h-4 w-4" />
@@ -935,8 +935,8 @@ const ClientList = () => {
                                 asChild 
                                 variant="ghost" 
                                 size="icon" 
-                                className="h-8 w-8 rounded-lg text-violet-500 hover:text-violet-600 hover:bg-violet-500/10 transition-colors" 
-                                title="Buka Rekap Tagihan (Statement of Account)"
+                                className="h-10 w-10 rounded-lg text-violet-500 hover:text-violet-600 hover:bg-violet-500/10 transition-colors" 
+                                title="Buka Rekap Tagihan (Statement of Account)" aria-label="Buka Rekap Tagihan (Statement of Account)"
                               >
                                 <Link to={`/reports/partner-statement/${client.id}`}>
                                   <Receipt className="h-4 w-4" />
@@ -948,8 +948,8 @@ const ClientList = () => {
                                 variant="ghost" 
                                 size="icon" 
                                 onClick={() => handleOpenForm(client)}
-                                className="h-8 w-8 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-colors"
-                                title="Edit Data Klien"
+                                className="h-10 w-10 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-colors"
+                                title="Edit Data Klien" aria-label="Edit Data Klien"
                               >
                                 <Pencil className="h-4 w-4" />
                               </Button>
@@ -960,8 +960,8 @@ const ClientList = () => {
                                   <Button 
                                     variant="ghost" 
                                     size="icon" 
-                                    className="h-8 w-8 rounded-lg text-rose-500 hover:text-rose-600 hover:bg-rose-500/10 transition-colors" 
-                                    title="Hapus Klien"
+                                    className="h-10 w-10 rounded-lg text-rose-500 hover:text-rose-600 hover:bg-rose-500/10 transition-colors" 
+                                    title="Hapus Klien" aria-label="Hapus Klien"
                                   >
                                     <Trash2 className="h-4 w-4" />
                                   </Button>

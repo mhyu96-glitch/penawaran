@@ -17,19 +17,12 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
 
   useEffect(() => {
     let isMounted = true;
+    // Sudah ada sesi yang diketahui? Menandai ini mencegah safety timeout
+    // mengakhiri loading sebelum getSession/onAuthStateChange sempat jalan.
+    let sessionResolved = false;
 
-    // Safety timeout: ensure loading state never hangs indefinitely if auth refresh is delayed or rate-limited
-    const safetyTimer = setTimeout(() => {
-      if (isMounted) {
-        setLoading(false);
-      }
-    }, 2000);
-
-    // Use ONLY onAuthStateChange as the single source of truth.
-    // Stabilize object references so token refreshes do not cause components with useEffect([user]) to re-fetch in a loop.
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, currentSession) => {
-      if (!isMounted) return;
-      clearTimeout(safetyTimer);
+    const applySession = (currentSession: Session | null) => {
+      sessionResolved = true;
 
       setSession((prevSession) => {
         if (!prevSession && !currentSession) return null;
@@ -49,6 +42,37 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       });
 
       setLoading(false);
+    };
+
+    // S8, Tahap 2 — dulu loading hanya berakhir bila onAuthStateChange
+    // fire dalam 2 detik; di cold start / network lambat / refresh token
+    // lambat, user dengan sesi valid bisa terlempar ke /login.
+    // Kini: panggil getSession() dulu secara eksplisit supaya sesi yang
+    // tersimpan dibaca sebelum ada keputusan redirect, dan safety timeout
+    // diperpanjang ke 10 detik HANYA sebagai fallback anti-hang (bukan
+    // lagi pemutus utama). Timeout hanya mematikan loading bila sesi
+    // memang belum ter-resolve sama sekali.
+    const safetyTimer = setTimeout(() => {
+      if (isMounted && !sessionResolved) {
+        setLoading(false);
+      }
+    }, 10000);
+
+    supabase.auth.getSession().then(({ data: { session: initialSession } }) => {
+      if (!isMounted) return;
+      applySession(initialSession);
+    }).catch(() => {
+      // getSession gagal (mis. storage rusak): biarkan onAuthStateChange
+      // / safety timeout yang memutuskan; jangan redirect buta.
+    });
+
+    // Use ONLY onAuthStateChange as the single source of truth for
+    // perubahan sesi setelah load awal.
+    // Stabilize object references so token refreshes do not cause components with useEffect([user]) to re-fetch in a loop.
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, currentSession) => {
+      if (!isMounted) return;
+      clearTimeout(safetyTimer);
+      applySession(currentSession);
     });
 
     return () => {

@@ -1,31 +1,68 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0'
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+import { getCorsHeaders } from '../_shared/cors.ts'
+
+// Batas akhir hari (WITA, zona usaha di Kaltim) untuk valid_until berbentuk tanggal saja.
+function isQuoteExpired(validUntil: string | null): boolean {
+  if (!validUntil) return false
+  const raw = String(validUntil).trim()
+  if (!raw) return false
+  // 'YYYY-MM-DD' saja -> berlaku sampai akhir hari itu (23:59:59 WITA, UTC+8).
+  const endOfDay = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+    ? new Date(`${raw}T23:59:59+08:00`)
+    : new Date(raw)
+  if (Number.isNaN(endOfDay.getTime())) return false
+  return endOfDay.getTime() < Date.now()
 }
 
+function jsonError(req: Request, message: string, status: number) {
+  return new Response(JSON.stringify({ error: message }), {
+    status,
+    headers: { ...getCorsHeaders(req), 'Content-Type': 'application/json' },
+  })
+}
+
+function isUniqueViolation(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false
+  if (error.code === '23505') return true
+  return /duplicate key value violates unique constraint/i.test(error.message ?? '')
+}
+
+// S5 — nomor faktur percobaan ulang dengan suffix unik yang besar.
+function generateRetryInvoiceNumber(year: number): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+  let suffix = ''
+  const bytes = new Uint32Array(6)
+  crypto.getRandomValues(bytes)
+  for (let i = 0; i < 6; i++) suffix += chars[bytes[i] % chars.length]
+  return `INV-${year}-${suffix}`
+}
+
+const MAX_NUMBER_RETRIES = 5
+
 Deno.serve(async (req) => {
+  const corsHeaders = getCorsHeaders(req)
+
   // Handle CORS preflight request
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders })
   }
 
   try {
-    const { quoteId, status } = await req.json()
-
-    if (!quoteId || !status) {
-      return new Response(JSON.stringify({ error: 'quoteId and status are required' }), {
-        status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      })
+    let body: unknown
+    try {
+      body = await req.json()
+    } catch {
+      return jsonError(req, 'Body JSON tidak valid.', 400)
     }
+    const { quoteId, status } = (body ?? {}) as { quoteId?: unknown; status?: unknown }
 
-    if (!['Diterima', 'Ditolak'].includes(status)) {
-      return new Response(JSON.stringify({ error: 'Invalid status value' }), {
-        status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      })
+    // Validasi input: quoteId harus string tak kosong, status hanya dua nilai ini.
+    if (typeof quoteId !== 'string' || !quoteId.trim()) {
+      return jsonError(req, 'quoteId wajib diisi.', 400)
+    }
+    if (status !== 'Diterima' && status !== 'Ditolak') {
+      return jsonError(req, 'Invalid status value', 400)
     }
 
     // Create a Supabase client with the service role key to bypass RLS
@@ -34,20 +71,50 @@ Deno.serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
     )
 
-    // Update quote status
+    // Ambil quote dulu: perlu status & valid_until untuk guard transisi/kedaluwarsa.
+    // CATATAN Tahap 0 (K3): function ini masih publik tanpa login — alur ini memang
+    // dipakai klien via link publik. Token sekali pakai untuk link publik adalah
+    // pekerjaan lanjutan (lihat FIX_LOG.md); guard di bawah hanya mencegah
+    // penyalahgunaan status, bukan membuktikan identitas penelepon.
+    const { data: existingQuote, error: fetchError } = await supabaseAdmin
+      .from('quotes')
+      .select('id, status, valid_until')
+      .eq('id', quoteId.trim())
+      .single()
+
+    if (fetchError || !existingQuote) {
+      console.error('Supabase error fetching quote:', fetchError)
+      return jsonError(req, 'Quote not found', 404)
+    }
+
+    // Guard transisi: hanya penawaran berstatus 'Terkirim' yang boleh
+    // diterima/ditolak. Mencegah 'Ditolak' dibalik jadi 'Diterima' (dan sebaliknya)
+    // serta mencegah perubahan berulang pada quote yang sudah final.
+    if (existingQuote.status !== 'Terkirim') {
+      return jsonError(req, 
+        `Penawaran sudah berstatus '${existingQuote.status}' dan tidak bisa diubah lagi.`,
+        409,
+      )
+    }
+
+    // Tolak quote yang sudah lewat valid_until.
+    if (isQuoteExpired(existingQuote.valid_until ?? null)) {
+      return jsonError(req, 'Penawaran sudah kedaluwarsa dan tidak bisa diterima/ditolak.', 410)
+    }
+
+    // Update quote status — .eq('status', 'Terkirim') sebagai penjaga race:
+    // bila dua request bersamaan, hanya satu yang berhasil mengubah baris.
     const { data: quote, error: quoteError } = await supabaseAdmin
       .from('quotes')
       .update({ status: status })
-      .eq('id', quoteId)
+      .eq('id', quoteId.trim())
+      .eq('status', 'Terkirim')
       .select('*, quote_items(*)')
       .single()
 
     if (quoteError || !quote) {
       console.error('Supabase error updating quote:', quoteError)
-      return new Response(JSON.stringify({ error: quoteError?.message || 'Quote not found' }), {
-        status: 500,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      })
+      return jsonError(req, 'Gagal memperbarui status penawaran.', 500)
     }
 
     let createdInvoice = null
@@ -57,7 +124,7 @@ Deno.serve(async (req) => {
       const { data: existingInvoices } = await supabaseAdmin
         .from('invoices')
         .select('id, invoice_number')
-        .eq('quote_id', quoteId)
+        .eq('quote_id', quoteId.trim())
         .limit(1)
 
       if (existingInvoices && existingInvoices.length > 0) {
@@ -105,11 +172,26 @@ Deno.serve(async (req) => {
           attachments: quote.attachments || [],
         }
 
-        const { data: insertedInvoice, error: invoiceInsertError } = await supabaseAdmin
-          .from('invoices')
-          .insert(newInvoicePayload)
-          .select('id, invoice_number')
-          .single()
+        // S5: bila nomor faktur bentrok (unique constraint 23505), generate
+        // ulang nomor dengan suffix acak lalu coba lagi (maks. 5 percobaan).
+        let insertedInvoice: any = null
+        let invoiceInsertError: any = null
+        for (let attempt = 0; attempt < MAX_NUMBER_RETRIES && !insertedInvoice; attempt++) {
+          if (attempt > 0) {
+            newInvoicePayload.invoice_number = generateRetryInvoiceNumber(year)
+          }
+          const res = await supabaseAdmin
+            .from('invoices')
+            .insert(newInvoicePayload)
+            .select('id, invoice_number')
+            .single()
+          invoiceInsertError = res.error
+          if (res.error) {
+            if (isUniqueViolation(res.error)) continue
+            break
+          }
+          insertedInvoice = res.data
+        }
 
         if (invoiceInsertError) {
           console.error('Error auto-creating invoice from quote:', invoiceInsertError)
@@ -159,10 +241,8 @@ Deno.serve(async (req) => {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     })
   } catch (e: any) {
+    // Jangan kembalikan e.message mentah ke client (bisa membocorkan detail internal).
     console.error('Function error:', e)
-    return new Response(JSON.stringify({ error: e.message }), {
-      status: 500,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    })
+    return jsonError(req, 'Terjadi kesalahan server.', 500)
   }
 })

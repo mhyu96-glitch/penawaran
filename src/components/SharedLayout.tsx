@@ -103,6 +103,7 @@ const SharedLayout = () => {
   const allHubModules = [
     { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard', desc: 'Command Center', color: 'bg-teal-500/10 text-teal-600 dark:text-teal-400 border-teal-500/20' },
     { to: '/cctv-command', icon: MapPin, label: 'Peta & Garansi CCTV', desc: 'GIS Kaltim & SN Unit', color: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20' },
+    { to: '/cctv-nvr', icon: Shield, label: 'Smart CCTV NVR 10TB', desc: 'Live MSE, PTZ & AI Orang', color: 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20' },
     { to: '/portfolio', icon: Globe, label: 'Portofolio Publik', desc: 'Etalase Peta & Survei GPS', color: 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border-cyan-500/20' },
     { to: '/quotes', icon: FileText, label: 'Penawaran', desc: 'Proposal Harga', color: 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/20' },
     { to: '/invoices', icon: Receipt, label: 'Faktur', desc: 'Tagihan & Kas', color: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20' },
@@ -123,6 +124,7 @@ const SharedLayout = () => {
       items: [
         { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard', exact: true, color: 'text-teal-500 dark:text-teal-400', activeBg: 'bg-teal-500/10' },
         { to: '/cctv-command', icon: MapPin, label: 'Peta & Garansi CCTV', tag: 'GIS', color: 'text-emerald-500 dark:text-emerald-400', activeBg: 'bg-emerald-500/10' },
+        { to: '/cctv-nvr', icon: Shield, label: 'Smart CCTV NVR', tag: '10TB', color: 'text-amber-500 dark:text-amber-400', activeBg: 'bg-amber-500/10' },
         { to: '/quotes', icon: FileText, label: 'Penawaran', color: 'text-sky-500 dark:text-sky-400', activeBg: 'bg-sky-500/10' },
         { to: '/invoices', icon: Receipt, label: 'Faktur', color: 'text-emerald-500 dark:text-emerald-400', activeBg: 'bg-emerald-500/10' },
         { to: '/invoices/recurring', icon: Repeat, label: 'Faktur Berulang', tag: 'Auto', color: 'text-cyan-500 dark:text-cyan-400', activeBg: 'bg-cyan-500/10' },
@@ -394,7 +396,7 @@ const SharedLayout = () => {
         <Link
           to="/dashboard"
           className={cn(
-            'flex flex-col items-center justify-center gap-1 py-1.5 text-[10px] font-bold transition-all active:scale-95 select-none outline-none focus:outline-none focus-visible:ring-0 focus-visible:ring-offset-0',
+            'flex flex-col items-center justify-center gap-1 py-1.5 text-[10px] font-bold transition-all active:scale-95 select-none outline-none focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-0',
             isActive('/dashboard', true) 
               ? 'text-teal-500 dark:text-teal-400' 
               : 'text-muted-foreground hover:text-foreground'
@@ -413,7 +415,7 @@ const SharedLayout = () => {
         <Link
           to="/quotes"
           className={cn(
-            'flex flex-col items-center justify-center gap-1 py-1.5 text-[10px] font-bold transition-all active:scale-95 select-none outline-none focus:outline-none focus-visible:ring-0 focus-visible:ring-offset-0',
+            'flex flex-col items-center justify-center gap-1 py-1.5 text-[10px] font-bold transition-all active:scale-95 select-none outline-none focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-0',
             isActive('/quotes') 
               ? 'text-sky-500 dark:text-sky-400' 
               : 'text-muted-foreground hover:text-foreground'
@@ -432,7 +434,7 @@ const SharedLayout = () => {
         <div className="flex items-center justify-center">
           <button
             onClick={() => setIsQuickActionOpen(true)}
-            className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-500 via-emerald-500 to-teal-700 text-white shadow-lg shadow-teal-500/40 ring-2 ring-white/25 active:scale-90 transition-transform select-none outline-none focus:outline-none focus-visible:ring-0"
+            className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-500 via-emerald-500 to-teal-700 text-white shadow-lg shadow-teal-500/40 ring-2 ring-white/25 active:scale-90 transition-transform select-none outline-none focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
             title="Tambah Cepat (+)"
             aria-label="Aksi Cepat"
           >
@@ -444,7 +446,7 @@ const SharedLayout = () => {
         <Link
           to="/invoices"
           className={cn(
-            'flex flex-col items-center justify-center gap-1 py-1.5 text-[10px] font-bold transition-all active:scale-95 select-none outline-none focus:outline-none focus-visible:ring-0 focus-visible:ring-offset-0',
+            'flex flex-col items-center justify-center gap-1 py-1.5 text-[10px] font-bold transition-all active:scale-95 select-none outline-none focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-0',
             isActive('/invoices') 
               ? 'text-emerald-500 dark:text-emerald-400' 
               : 'text-muted-foreground hover:text-foreground'
@@ -463,7 +465,7 @@ const SharedLayout = () => {
         <button
           onClick={() => setIsMenuDrawerOpen(true)}
           className={cn(
-            'flex flex-col items-center justify-center gap-1 py-1.5 text-[10px] font-bold transition-all active:scale-95 select-none outline-none focus:outline-none focus-visible:ring-0 focus-visible:ring-offset-0',
+            'flex flex-col items-center justify-center gap-1 py-1.5 text-[10px] font-bold transition-all active:scale-95 select-none outline-none focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-0',
             ['/clients', '/projects', '/calendar', '/expenses', '/items', '/reports', '/automation', '/settings'].some(p => location.pathname.startsWith(p))
               ? 'text-indigo-500 dark:text-indigo-400' 
               : 'text-muted-foreground hover:text-foreground'

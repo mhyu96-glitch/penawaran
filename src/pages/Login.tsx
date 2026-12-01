@@ -318,10 +318,10 @@ const Login = () => {
                     <Label htmlFor="password" className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
                       <span>Kata Sandi</span>
                       {isPasswordFocused && !showPassword && (
-                        <span className="text-[10px] text-indigo-400 font-normal">Terselubung rahasia 🙈</span>
+                        <span className="text-[10px] text-indigo-400 font-normal">Terselubung rahasia</span>
                       )}
                       {isPasswordFocused && showPassword && (
-                        <span className="text-[10px] text-teal-400 font-normal">Mengintip kata sandi 👁️</span>
+                        <span className="text-[10px] text-teal-400 font-normal">Mengintip kata sandi</span>
                       )}
                     </Label>
                     {mode === 'login' && (

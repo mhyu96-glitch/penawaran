@@ -15,7 +15,7 @@ import { DateRange } from 'react-day-picker';
 import { Button } from '@/components/ui/button';
 import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { calculateItemTotal, calculateSubtotal, calculateTotal, cn, formatCurrency } from '@/lib/utils';
+import { calculateItemTotal, calculateSubtotal, calculateTotal, cn, formatCurrency, firstJoin } from '@/lib/utils';
 
 type InvoiceItem = {
   quantity: number;
@@ -95,7 +95,7 @@ const ProfitLossReport = () => {
       ]);
 
       if (invRes.data) setInvoices(invRes.data as InvoiceData[]);
-      if (payRes.data) setPayments(payRes.data as PaymentData[]);
+      if (payRes.data) setPayments((payRes.data as any[]).map((p) => ({ ...p, invoices: firstJoin(p.invoices) })) as PaymentData[]);
       if (expRes.data) setExpenses(expRes.data as ExpenseData[]);
     } catch (err) {
       console.error('Error fetching profit loss data:', err);

@@ -326,7 +326,9 @@ export const CCTVLeafletMap: React.FC<CCTVLeafletMapProps> = ({
               ${statusText}
             </span>
             ${
-              isDone
+              // M2, Tahap 3: jangan tampilkan chip "0h" bila garansi masih pending
+              // (belum ada tanggal pemasangan yang valid).
+              isDone && warranty.status !== 'pending'
                 ? `<span style="font-size:9.5px; font-weight:700; color:#059669;">
                     🛡️ ${warranty.daysRemaining}h
                   </span>`

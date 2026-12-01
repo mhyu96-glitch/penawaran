@@ -14,6 +14,15 @@ import {
   DocItem,
 } from './pdf.ts';
 import { convertToWebP } from './image.ts';
+import {
+  MAPS_URL_REGEX,
+  cleanAddressRemainder,
+  extractAddressFallback,
+  isExplicitNewQuoteOrInvoice,
+  parseCustomItemsDetailed,
+  reconcileCustomItems,
+  shouldHandleAsAddressUpdate,
+} from './parser.ts';
 
 const env = (k: string) => Deno.env.get(k) ?? '';
 const TOKEN = env('TELEGRAM_BOT_TOKEN');
@@ -51,8 +60,19 @@ async function tg(method: string, body: Record<string, unknown>) {
   return res.json().catch(() => ({}));
 }
 
-const send = (chat_id: number, text: string, buttons?: { text: string; data?: string; url?: string }[][]) =>
-  tg('sendMessage', {
+const send = (chat_id: number, text: string, buttons?: { text: string; data?: string; url?: string }[][]) => {
+  try {
+    db.from('bot_chat_history').insert({
+      id: crypto.randomUUID(),
+      chat_id: String(chat_id),
+      role: 'assistant',
+      text,
+      buttons: buttons ? JSON.stringify(buttons) : null,
+      created_at: new Date().toISOString()
+    }).then(() => {}, () => {});
+  } catch (_) {}
+
+  return tg('sendMessage', {
     chat_id,
     text,
     parse_mode: 'HTML',
@@ -67,6 +87,7 @@ const send = (chat_id: number, text: string, buttons?: { text: string; data?: st
         }
       : {}),
   });
+};
 
 async function sendDocument(chat_id: number, bytes: Uint8Array, filename: string, caption?: string, buttons?: { text: string; data?: string; url?: string }[][]) {
   const blob = new Blob([bytes as any], { type: 'application/pdf' });
@@ -167,32 +188,55 @@ function getConsonantSkeleton(s: string): string {
   return cleanSearchName(s).replace(/[aiueo]/g, '');
 }
 
-async function resolveGoogleMapsCoordinates(url: string): Promise<{ lat: number; lng: number } | null> {
+async function resolveGoogleMapsCoordinates(url: string): Promise<{ lat: number; lng: number; placeName?: string } | null> {
   try {
     const res = await fetch(url, { redirect: 'follow', headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' } });
     const finalUrl = res.url || '';
     
+    let placeName: string | undefined;
+    const placeMatch = finalUrl.match(/\/place\/([^/@?]+)/i);
+    if (placeMatch) {
+      placeName = decodeURIComponent(placeMatch[1].replace(/\+/g, ' ')).trim();
+    }
+
     // Format 1: /search/-0.464889,+117.155336
     const searchMatch = finalUrl.match(/\/search\/([-0-9.]+),\s*\+?([-0-9.]+)/);
     if (searchMatch) {
-      return { lat: parseFloat(searchMatch[1]), lng: parseFloat(searchMatch[2]) };
+      return { lat: parseFloat(searchMatch[1]), lng: parseFloat(searchMatch[2]), placeName };
     }
 
     // Format 2: @-0.464889,117.155336
     const atMatch = finalUrl.match(/@([-0-9.]+),([-0-9.]+)/);
     if (atMatch) {
-      return { lat: parseFloat(atMatch[1]), lng: parseFloat(atMatch[2]) };
+      return { lat: parseFloat(atMatch[1]), lng: parseFloat(atMatch[2]), placeName };
     }
 
     // Format 3: ?q=-0.464889,117.155336
     const qMatch = finalUrl.match(/[?&]q=([-0-9.]+),([-0-9.]+)/);
     if (qMatch) {
-      return { lat: parseFloat(qMatch[1]), lng: parseFloat(qMatch[2]) };
+      return { lat: parseFloat(qMatch[1]), lng: parseFloat(qMatch[2]), placeName };
+    }
+
+    if (placeName) {
+      return { lat: -0.5, lng: 117.15, placeName };
     }
   } catch (err: any) {
     console.warn('[MAPS] Gagal resolve Google Maps link:', err?.message || err);
   }
   return null;
+}
+
+async function resolveCleanAddress(rawAddr: string | null | undefined, mapsUrl?: string | null): Promise<string> {
+  const addr = cleanAddressRemainder(rawAddr, mapsUrl);
+
+  if (mapsUrl) {
+    const geo = await resolveGoogleMapsCoordinates(mapsUrl);
+    if (geo?.placeName) {
+      return addr ? `${geo.placeName}, ${addr} (${mapsUrl})` : `${geo.placeName} (${mapsUrl})`;
+    }
+    return addr ? `${addr} (${mapsUrl})` : mapsUrl;
+  }
+  return addr;
 }
 
 function parseProjectIntentText(raw: string) {
@@ -230,6 +274,14 @@ function parseProjectIntentText(raw: string) {
     .replace(/\s*(?:selesai(?:\s+pasang)?|tuntas|kelar|beres|lunas|deal|acc|sukses|ongoing|pending|baru)\s*$/i, '');
   clientName = stripNominalFromText(clientName);
   clientAddr = stripNominalFromText(clientAddr);
+
+  // Bersihkan nilai placeholder alamat seperti "nya", "ini", "di sini", "berikut", dsb
+  if (/^(?:nya|ini|di\s*sini|berikut|alamat(?:[ -]?nya)?|lokasi(?:[ -]?nya)?|-)$/i.test(clientAddr)) {
+    clientAddr = '';
+  }
+  if (/^(?:ini|alamat|lokasi)$/i.test(clientName)) {
+    clientName = '';
+  }
 
   // Bersihkan kata sambung di depan nama klien
   clientName = clientName
@@ -485,7 +537,7 @@ async function findInstallation(targetText: string): Promise<any | null> {
   if (bestScore >= 70 && bestInst) return bestInst;
 
   // Fallback cerdas: Jika instalasi belum ada di cctv_installations, cari di tabel projects
-  if (clean || raw) {
+  if (clean && clean.length >= 2 && !/^(deal|setuju|diterima|di\s*terima|terakhir|last|terbaru|ini|itu|nya)$/i.test(clean)) {
     const { data: proj } = await db
       .from('projects')
       .select('id, name, client_id, budget, clients(*)')
@@ -495,9 +547,9 @@ async function findInstallation(targetText: string): Promise<any | null> {
       .maybeSingle();
 
     if (proj) {
-      const cName = proj.clients?.name || proj.name.replace(/^proyek\s+/i, '');
-      const cAddr = proj.clients?.address || 'Samarinda, Kalimantan Timur';
-      const cPhone = proj.clients?.phone || '';
+      const cName = (proj.clients as any)?.name || proj.name.replace(/^proyek\s+/i, '');
+      const cAddr = (proj.clients as any)?.address || 'Samarinda, Kalimantan Timur';
+      const cPhone = (proj.clients as any)?.phone || '';
       const geo = await geocode(cAddr, 'Samarinda');
       const { data: recoveredInst } = await db.from('cctv_installations').insert({
         user_id: OWNER_ID,
@@ -1457,12 +1509,13 @@ function quoteSummary(p: any): string {
 
   const sections: string[] = [];
   const catNames: { key: ItemCategory; title: string }[] = [
-    { key: 'item_utama', title: '1. Item Utama' },
-    { key: 'material_tambahan', title: '2. Material Tambahan' },
-    { key: 'jasa_akomodasi', title: '3. Jasa dan Akomodasi' },
+    { key: 'item_utama', title: 'Item Utama' },
+    { key: 'material_tambahan', title: 'Material Tambahan' },
+    { key: 'jasa_akomodasi', title: 'Jasa dan Akomodasi' },
   ];
 
   let calculatedModal = 0;
+  let catIndex = 1;
   for (const c of catNames) {
     const items = groups[c.key];
     if (items.length === 0) continue;
@@ -1474,7 +1527,8 @@ function quoteSummary(p: any): string {
       const modalText = cp > 0 ? ` | Modal: ${rp(cp)}` : ' | Modal: -';
       return `  • ${esc(i.description)} ×${q} ${esc(i.unit || 'Unit')} (Jual: ${rp(pr)}${modalText})`;
     }).join('\n');
-    sections.push(`<b>${c.title}:</b>\n${lines}`);
+    sections.push(`<b>${catIndex}. ${c.title}:</b>\n${lines}`);
+    catIndex++;
   }
 
   const sub = subtotal(p.items ?? []);
@@ -1596,7 +1650,17 @@ async function showPending(chat_id: number, id: string, kind: string, p: any) {
 }
 
 // ------------------------------------------------------------------ helper pengantar whatsapp
-function makeWhatsAppText(type: 'quote' | 'invoice' | 'warranty', docNumber: string, clientName: string, total = 0, dp = 0, warrantyUrl?: string, docCategory: 'standard' | 'partner_service' = 'standard'): string {
+function makeWhatsAppText(
+  type: 'quote' | 'invoice' | 'warranty',
+  docNumber: string,
+  clientName: string,
+  total = 0,
+  dp = 0,
+  warrantyUrl?: string,
+  docCategory: 'standard' | 'partner_service' = 'standard',
+  portalUrl?: string,
+  isPos = false
+): string {
   if (docCategory === 'partner_service') {
     if (type === 'quote') {
       return `📲 <b>Draf Pesan WhatsApp Siap Forward ke Toko / Partner:</b>\n` +
@@ -1620,30 +1684,67 @@ function makeWhatsAppText(type: 'quote' | 'invoice' | 'warranty', docNumber: str
   }
 
   if (type === 'quote') {
+    const itemDesc = isPos
+      ? 'pengadaan unit Komputer Kasir POS lengkap siap pakai dari Borneo Etam'
+      : 'pemasangan sistem keamanan CCTV dari Borneo Etam CCTV';
+    const detailNote = isPos
+      ? '(Sudah termasuk garansi unit 1 tahun resmi, gratis support teknis selama pemakaian, serta konfigurasi & pelatihan siap pakai).'
+      : '(Sudah termasuk seluruh perangkat baru bergaransi resmi 12 Bulan, instalasi kabel rapi, dan gratis setting pantau online via HP).';
+
     return `📲 <b>Draf Pesan WhatsApp Siap Forward ke Klien:</b>\n` +
       `<code>Yth. ${clientName || 'Bapak/Ibu'},\n\n` +
-      `Berikut kami lampirkan Surat Penawaran Resmi pemasangan sistem keamanan CCTV dari Borneo Etam CCTV (No: ${docNumber}).\n\n` +
+      `Berikut kami lampirkan Surat Penawaran Resmi ${itemDesc} (No: ${docNumber}).\n\n` +
       `Total Penawaran: ${rp(total)}\n` +
-      `(Sudah termasuk seluruh perangkat baru bergaransi resmi 12 Bulan, instalasi kabel rapi, dan gratis setting pantau online via HP).\n\n` +
-      `Dokumen penawaran resmi berstempel terlampir dalam file PDF di atas.\nTerima kasih atas kepercayaannya.\n\n` +
+      `${detailNote}\n\n` +
+      (portalUrl ? `Bapak/Ibu dapat meninjau rincian penawaran secara interaktif & unduh PDF via Portal Konsumen:\n👉 ${portalUrl}\n\n` : '') +
+      `Dokumen penawaran resmi berstempel juga terlampir dalam file PDF di atas.\nTerima kasih atas kepercayaannya.\n\n` +
       `Salam hangat,\nMuhammad Wahyu\nBorneo Etam CCTV & Komputer Kasir\nWhatsApp: 0822-5131-4646</code>`;
   }
   if (type === 'warranty') {
+    const warrantyIntro = isPos
+      ? 'Pengadaan dan konfigurasi unit Komputer Kasir POS telah selesai dilaksanakan dan sistem siap beroperasi sepenuhnya.'
+      : 'Pekerjaan instalasi telah selesai dilaksanakan dan sistem keamanan Anda telah aktif sepenuhnya.';
+    const warrantyCoverage = isPos
+      ? 'dengan jaminan garansi hardware 1 Tahun dan gratis support teknis selama pemakaian.'
+      : 'dengan jaminan perlindungan hardware 12 Bulan Penuh.';
+
     return `📲 <b>Draf Pesan WhatsApp Siap Forward ke Klien:</b>\n` +
       `<code>Yth. ${clientName || 'Bapak/Ibu'},\n\n` +
-      `Pekerjaan instalasi telah selesai dilaksanakan dan sistem keamanan Anda telah aktif sepenuhnya.\n\n` +
-      `Bersama ini kami lampirkan Dokumen Resmi Kartu Garansi Digital (No: ${docNumber}) dengan jaminan perlindungan hardware 12 Bulan Penuh.\n\n` +
+      `${warrantyIntro}\n\n` +
+      `Bersama ini kami lampirkan Dokumen Resmi Kartu Garansi Digital (No: ${docNumber}) ${warrantyCoverage}\n\n` +
       (warrantyUrl ? `Bapak/Ibu dapat memantau masa aktif garansi & nomor seri perangkat secara live kapan saja melalui tautan resmi:\n👉 ${warrantyUrl}\n\n` : '') +
       `Layanan bantuan teknis & darurat hubungi WhatsApp: 0822-5131-4646.\nTerima kasih banyak atas kepercayaannya!\n\n` +
       `Salam hangat,\nBorneo Etam CCTV & Komputer Kasir</code>`;
   }
+
   const sisa = Math.max(0, total - dp);
+  const isDownPayment = dp > 0 && sisa > 0;
+
+  let invoiceWorkIntro = '';
+  let invoiceNote = '';
+
+  if (isPos) {
+    if (isDownPayment) {
+      invoiceWorkIntro = `Berikut kami lampirkan Faktur Uang Muka (DP 50%) resmi untuk Pengadaan Unit Komputer Kasir POS (No: ${docNumber}).`;
+    } else {
+      invoiceWorkIntro = `Pengadaan dan konfigurasi unit Komputer Kasir POS telah selesai dilaksanakan dengan baik, seluruh unit siap digunakan dan bergaransi resmi 1 Tahun.\n\nBerikut kami lampirkan Faktur Tagihan resmi (No: ${docNumber}).`;
+    }
+    invoiceNote = `(Sudah termasuk garansi unit 1 tahun resmi, gratis support selama pemakaian, serta konfigurasi & pelatihan siap pakai).\n\n`;
+  } else {
+    if (isDownPayment) {
+      invoiceWorkIntro = `Berikut kami lampirkan Faktur Uang Muka (DP 50%) resmi untuk Pengadaan & Instalasi Sistem CCTV (No: ${docNumber}).`;
+    } else {
+      invoiceWorkIntro = `Pekerjaan instalasi CCTV telah selesai dilaksanakan dengan baik, seluruh kamera berfungsi normal dan bergaransi resmi 12 Bulan.\n\nBerikut kami lampirkan Faktur Tagihan resmi (No: ${docNumber}).`;
+    }
+    invoiceNote = `(Seluruh unit kamera, NVR/DVR & Harddisk WD Purple bergaransi resmi 12 Bulan, serta instalasi kabel rapi).\n\n`;
+  }
+
   return `📲 <b>Draf Pesan WhatsApp Siap Forward ke Klien:</b>\n` +
     `<code>Yth. ${clientName || 'Bapak/Ibu'},\n\n` +
-    `Pekerjaan instalasi CCTV telah selesai dilaksanakan dengan baik, seluruh kamera berfungsi normal dan bergaransi resmi 12 Bulan.\n\n` +
-    `Berikut kami lampirkan Faktur Tagihan resmi (No: ${docNumber}).\n` +
+    `${invoiceWorkIntro}\n\n` +
     `Total: ${rp(total)}\n` +
     (dp > 0 ? `DP Diterima: ${rp(dp)}\nSisa Pelunasan: ${rp(sisa)}\n\n` : '\n') +
+    `${invoiceNote}` +
     `Pembayaran resmi via Transfer Bank:\nBank BCA: 5135400278 a.n Muhammad Wahyu\n\n` +
     (warrantyUrl ? `Kartu Garansi Digital dapat dipantau di:\n👉 ${warrantyUrl}\n\n` : '') +
     `Dokumen Faktur PDF terlampir. Terima kasih banyak atas kerjasamanya!\n\n` +
@@ -1782,116 +1883,19 @@ async function handleMorningBriefing(chat_id: number) {
   );
 }
 
-// ------------------------------------------------------------------ helper parser item custom
-function parseCustomItemsFromText(text: string): any[] {
-  const items: any[] = [];
-  const lines = text.split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean);
-
-  const parseNum = (s: string) => {
-    if (!s) return 0;
-    let clean = s.toLowerCase().trim();
-    if (clean.includes('jt') || clean.includes('juta')) {
-      const n = parseFloat(clean.replace(/[^0-9.,]/g, '').replace(',', '.'));
-      return Math.round(n * 1000000);
-    }
-    if (clean.includes('rb') || clean.includes('k') || clean.includes('ribu')) {
-      const n = parseFloat(clean.replace(/[^0-9.,]/g, '').replace(',', '.'));
-      return Math.round(n * 1000);
-    }
-    const digits = clean.replace(/[^0-9]/g, '');
-    return digits ? parseInt(digits, 10) : 0;
-  };
-
-  for (let i = 0; i < lines.length; i++) {
-    let line = lines[i];
-    if (/^(?:bro|buat|buatkan|bikin|terbitkan|faktur|penawaran|alamat|lokasi)\b/i.test(line) && !line.toLowerCase().includes('modal') && !line.toLowerCase().includes('jual')) continue;
-
-    // Strip leading 'item nya:' or 'item:'
-    line = line.replace(/^(?:item\s+nya|item)\s*[:=]?\s*/i, '').trim();
-    if (!line) continue;
-
-    const lower = line.toLowerCase();
-    const modalIdx = lower.indexOf('modal');
-    const jualIdx = lower.indexOf('jual');
-
-    if (modalIdx !== -1 && jualIdx !== -1 && modalIdx < jualIdx) {
-      const desc = line.slice(0, modalIdx).trim();
-      const modalStr = line.slice(modalIdx + 5, jualIdx).trim();
-      const jualStr = line.slice(jualIdx + 4).trim();
-
-      let qty = 1;
-      let unit = 'Unit';
-
-      const jualParts = jualStr.split(/\s+/);
-      const priceStr = jualParts[0];
-      if (jualParts.length >= 2 && /^\d+$/.test(jualParts[1])) {
-        qty = parseInt(jualParts[1], 10);
-        if (jualParts[2]) unit = jualParts[2];
-      } else if (i + 1 < lines.length) {
-        const nextMatch = lines[i + 1].match(/^(\d+)\s*([a-zA-Z]+)?$/);
-        if (nextMatch) {
-          qty = parseInt(nextMatch[1], 10);
-          if (nextMatch[2]) unit = nextMatch[2];
-          i++;
-        }
-      }
-
-      items.push({
-        description: desc,
-        cost_price: parseNum(modalStr),
-        unit_price: parseNum(priceStr),
-        quantity: qty,
-        unit,
-        category: 'item_utama',
-      });
-      continue;
-    }
-
-    if (modalIdx !== -1 && jualIdx === -1 && i + 1 < lines.length && lines[i + 1].toLowerCase().startsWith('jual')) {
-      const desc = line.slice(0, modalIdx).trim();
-      const modalStr = line.slice(modalIdx + 5).trim();
-      const nextLine = lines[i + 1];
-      const jualStr = nextLine.slice(4).trim();
-      const jualParts = jualStr.split(/\s+/);
-      const priceStr = jualParts[0];
-      let qty = 1;
-      let unit = 'Unit';
-      if (jualParts.length >= 2 && /^\d+$/.test(jualParts[1])) {
-        qty = parseInt(jualParts[1], 10);
-        if (jualParts[2]) unit = jualParts[2];
-      }
-      items.push({
-        description: desc,
-        cost_price: parseNum(modalStr),
-        unit_price: parseNum(priceStr),
-        quantity: qty,
-        unit,
-        category: 'item_utama',
-      });
-      i++;
-      continue;
-    }
-
-    if (jualIdx !== -1 && modalIdx === -1) {
-      const desc = line.slice(0, jualIdx).trim();
-      const priceStr = line.slice(jualIdx + 4).trim().split(/\s+/)[0];
-      const qtyMatch = desc.match(/(\d+)\s*(titik|unit|roll|meter|pcs)/i);
-      items.push({
-        description: desc,
-        cost_price: 0,
-        unit_price: parseNum(priceStr),
-        quantity: qtyMatch ? parseInt(qtyMatch[1], 10) : 1,
-        unit: qtyMatch ? qtyMatch[2] : 'Titik',
-        category: 'jasa_akomodasi',
-      });
-      continue;
-    }
-  }
-  return items;
-}
-
 // ------------------------------------------------------------------ eksekusi intent
 async function handleText(chat_id: number, text: string, audioInline?: any) {
+  if (text && text.trim()) {
+    try {
+      db.from('bot_chat_history').insert({
+        id: crypto.randomUUID(),
+        chat_id: String(chat_id),
+        role: 'user',
+        text: text.trim(),
+        created_at: new Date().toISOString()
+      }).then(() => {}, () => {});
+    } catch (_) {}
+  }
   // Shortcut: Revert pelunasan BST jika diminta
   if (/batal.*lunas.*bst|revert.*lunas.*bst|kembalikan.*bst|bst.*belum lunas/i.test(text)) {
     const { data: bstInv } = await db.from('invoices')
@@ -1921,7 +1925,7 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
   const packages = await loadPackages();
 
   // Deteksi perintah pembuatan dokumen baru secara eksplisit
-  const isExplicitNewDoc = /^(?:bro\s+)?(?:buat|buatkan|bikin|terbitkan)\s+(?:faktur|penawaran|invoice|quote)/i.test(text.trim());
+  const isExplicitNewDoc = isExplicitNewQuoteOrInvoice(text);
   let pending = await latestPending(chat_id);
 
   if (isExplicitNewDoc) {
@@ -1937,9 +1941,21 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
   const trimmed = text.trim();
   let r: any = null;
 
+  // 0. Callback Command Interceptor (menangani callback_data seperti project:<uuid>, deal:<id>, bast:<id> via web chat / bot)
+  const cbMatch = trimmed.match(/^(?:project|proyek|add_photo|sj|bast|warranty|pdf|deal|faktur_dp|pay_lunas|kwitansi|loc|briefing):([^\s]+)$/i);
+  if (cbMatch) {
+    await handleCallback({
+      id: 'cb_' + Date.now(),
+      data: trimmed,
+      message: { chat: { id: chat_id }, message_id: 0 }
+    });
+    return;
+  }
+
   // FAST-PATH DETERMINISTIK: Tangani perintah rutin secara instan tanpa limit AI
   const isCreateIntent = /buat|buatkan|bikin|terbitkan|modal|jual|unit|pcs|\d+\s*(?:rb|k|jt)/i.test(trimmed);
-  const isDeal = /(?:^|\s)(?:deal|sepakat|disepakati|setuju|diterima|deal\s*ya|jadi\s*pasang|acc)(?:$|\s|[!?.,])/i.test(trimmed);
+  const isDeal = /(?:^|\s)(?:deal|sepakat|disepakati|setuju|diterima|di\s*terima|deal\s*ya|jadi\s*pasang|acc)(?:$|\s|[!?.,])/i.test(trimmed) ||
+                 /(?:penawaran|quote)\s*(?:sudah\s*)?(?:di\s*)?terima/i.test(trimmed);
   const isDeleteProject = /^(?:bro\s+)?(?:hapus|delete|batalkan|buang)\s+(?:proje(?:ct|ck|k|c)|proyek|pekerjaan)\s*(.*)$/i.exec(trimmed);
   const isDeleteDoc = /^(?:bro\s+)?(?:hapus|delete|batalkan|buang)\s+(?:faktur|invoice|penawaran|quote)\s*(.*)$/i.exec(trimmed);
   const progressMatch = trimmed.match(/(?:progr?es(?:s)?|kemajuan|tahap)\s*(?:jadi|udah|sudah)?\s*(\d{1,3})\s*%/i) ||
@@ -1950,8 +1966,12 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
     /^(?:bro\s+)?(?:sudah\s+)?(?:selesai\s*pasang|selesai|tuntas|kelar|beres)(?:\s+(?:bro|ya|dong|proyek|project|pak|ke|untuk))?(?:\s+(.*))?$/i.exec(trimmed);
   const isEditProject = /^(?:bro\s+)?(?:edit|ubah|ganti|update)\s+(?:proje(?:ct|ck|k|c)|proyek)\s*(.*)$/i.exec(trimmed);
   const isAddProject = /^(?:bro\s+)?(?:buat|bikin|tambah(?:kan)?|masukkan)\s+(?:proje(?:ct|ck|k|c)|proyek|pekerjaan)\s*(?:baru\s*)?(.*)$/i.exec(trimmed);
-  const isInvoiceQuery = /^(?:bro\s+)?(?:buat(?:kan)?|bikin|terbitkan|cek|lihat|minta|kirim|tampilkan|unduh|buka)?\s*(?:faktur|invoice)\s*(.*)$/i.exec(trimmed);
-  const isQuoteQuery = /^(?:bro\s+)?(?:buat(?:kan)?|bikin|terbitkan|cek|lihat|minta|kirim|tampilkan|unduh|buka)?\s*(?:penawaran|quote)\s*(.*)$/i.exec(trimmed);
+  const isCreateInvoice = /^(?:bro\s+)?(?:buat(?:kan)?|bikin|terbitkan)\s+(?:faktur|invoice)\b/i.test(trimmed) ||
+                          /^(?:bro\s+)?(?:buat\s+)?(?:faktur|invoice)\s*dp\b/i.test(trimmed);
+  const isInvoiceQuery = /^(?:bro\s+)?(?:cek|lihat|minta|kirim|tampilkan|unduh|buka|cetak|pdf)\s+(?:faktur|invoice)\s*(.*)$/i.exec(trimmed) ||
+                         /^(?:bro\s+)?(?:faktur|invoice)(?:\s+(?:ini|itu|terakhir|pdf|klien|pak|ke))?(?:\s+(.*))?$/i.exec(trimmed);
+  const isQuoteQuery = /^(?:bro\s+)?(?:cek|lihat|minta|kirim|tampilkan|unduh|buka|cetak|pdf)\s+(?:penawaran|quote)\s*(.*)$/i.exec(trimmed) ||
+                       /^(?:bro\s+)?(?:penawaran|quote)(?:\s+(?:ini|itu|terakhir|pdf|klien|pak|ke))?(?:\s+(.*))?$/i.exec(trimmed);
   const isLunasQuery = /^(?:bro\s+)?(?:buat(?:kan)?|bikin|terbitkan|cetak)?\s*(?:faktur\s*pelunasan|pelunasan\s*faktur|faktur\s*lunas|pelunasan|lunas|sudah lunas|tandai lunas|catat pelunasan|lunasin|bayar lunas)(?:\s+(?:bro|ya|faktur|tagihan|untuk|atas\s*nama|ke|pak))?(?:\s+(.*))?$/i.exec(trimmed);
   const isReceiptQuery = /^(?:bro\s+)?(?:buat(?:kan)?|bikin|terbitkan|cek|lihat|minta|cetak|unduh)\s*(?:kwitansi|bukti bayar)\s*(.*)$/i.exec(trimmed);
   const isBastQuery = /^(?:bro\s+)?(?:buat(?:kan)?|bikin|terbitkan|cek|lihat|minta|cetak|unduh)\s*(?:bast|berita acara)\s*(.*)$/i.exec(trimmed);
@@ -1961,31 +1981,71 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
   const isAddPhotoQuery = /^(?:bro\s+)?(?:tambah(?:kan)?\s*foto|foto\s*(?:ini\s*)?tambah|ini\s*foto\s*(?:buat|untuk)?\s*proje(?:ct|ck|k|c)|ini\s*foto\s*proyek|upload\s*foto|masukkan\s*foto|tambah\s*dokumentasi)(?:\s+(?:ini|itu|untuk|ke|proyek|project|projeck|pak))?(?:\s+(.*))?$/i.exec(trimmed);
   const isCoverQuery = /^(?:bro\s+)?(?:(?:foto\s*ini\s*)?(?:jadi|jadikan|buat|set)\s*(?:sebagai\s*)?sampul|sampul\s*proyek|cover\s*proyek|jadikan\s*cover)(?:\s+(?:ini|itu|untuk|ke|proyek|project|pak))?(?:\s+(.*))?$/i.exec(trimmed);
   const isProjectQuery = /^(?:bro\s+)?(?:cek|lihat|buka|info|detail|status|daftar)\s+(?:semua\s+)?(?:proje(?:ct|ck|k|c)|proyek|pekerjaan)(?:\s+(?:ini|itu|kita|berjalan|aktif|semua|untuk|ke|milik|pak))?(?:\s+(.*))?$/i.exec(trimmed) ||
-                         /^(?:bro\s+)?(?:proje(?:ct|ck|k|c)|proyek|pekerjaan)(?:\s+(?:ini|itu|kita|berjalan|aktif|semua))$/i.exec(trimmed);
+                         /^(?:bro\s+)?(?:proje(?:ct|ck|k|c)|proyek|pekerjaan)(?:\s+(.+))?$/i.exec(trimmed);
   const isLocationQuery = /^(?:bro\s+)?(?:share\s+lokasi|lokasi|posisi|maps?|gps|rute)(?:\s+(?:proyek|project|projeck|pak|ke|untuk))?(?:\s+(.*))?$/i.exec(trimmed);
-  const mapsMatch = trimmed.match(/(https?:\/\/(?:maps\.app\.goo\.gl|goo\.gl\/maps|www\.google\.com\/maps|maps\.google\.com)\/[^\s]+)/i);
+  const mapsMatch = trimmed.match(MAPS_URL_REGEX);
   const isAddressQuery = Boolean(mapsMatch) || /^(?:bro\s+)?(?:alamat(?:[ -]?nya)?|lokasi(?:[ -]?nya)?)\s*(?:di\s*sini|ini|berikut)?/i.test(trimmed) || /(?:alamat|lokasi)\s*(?:di\s*sini|ini)/i.test(trimmed);
 
-  if (isAddressQuery && (chatContext?.client_name || chatContext?.doc_id)) {
-    const rawTarget = trimmed
-      .replace(/(https?:\/\/[^\s]+)/gi, '')
-      .replace(/(?:^|\s)(?:bro|alamat(?:[ -]?nya)?|lokasi(?:[ -]?nya)?|di\s*sini|ini|berikut|proje(?:ct|ck|k|c)|proyek|pekerjaan|pak|bu|mas|ya|tolong)(?:\s|$)/gi, ' ')
-      .trim();
-    const target = rawTarget || chatContext?.client_name || '';
+  if (shouldHandleAsAddressUpdate(trimmed, {
+    isCreateIntent,
+    isExplicitNewDoc,
+    isAddProject: Boolean(isAddProject),
+    isEditProject: Boolean(isEditProject),
+    isCompleteProject: Boolean(isCompleteProject),
+    isAddressQuery,
+  })) {
     const mapsUrl = mapsMatch ? mapsMatch[1] : '';
-    r = {
-      intent: 'edit_project',
-      target_text: target,
-      client_name: target,
-      client_address: mapsUrl || trimmed,
-      reply: 'Memperbarui lokasi GPS proyek...',
-    };
+    const cleanRemaining = cleanAddressRemainder(
+      trimmed
+        .replace(mapsUrl, '')
+        .replace(/(?:^|\s)(?:bro|alamat(?:[ -]?nya)?|lokasi(?:[ -]?nya)?|di\s*sini|ini|berikut|pak|bu|mas|ya|tolong)(?:\s|$)/gi, ' '),
+      mapsUrl
+    );
+    const resolved = await resolveCleanAddress(cleanRemaining, mapsUrl);
+
+    // 1. Jika ada aksi penawaran/faktur yang sedang menunggu konfirmasi
+    if (pending && (pending.kind === 'quote' || pending.kind === 'invoice') && resolved) {
+      pending.payload.client_address = resolved;
+      await db.from('telegram_pending_actions').update({ payload: pending.payload }).eq('id', pending.id);
+      return showPending(chat_id, pending.id, pending.kind, pending.payload);
+    }
+
+    // 2. Jika ada konteks klien / proyek aktif
+    if (chatContext?.client_name || chatContext?.doc_id) {
+      const target = cleanRemaining || chatContext?.client_name || '';
+      r = {
+        intent: 'edit_project',
+        target_text: target,
+        client_name: target,
+        client_address: resolved || mapsUrl || trimmed,
+        reply: 'Memperbarui lokasi GPS proyek...',
+      };
+    }
   } else if (isDeal) {
+    // Jika masih ada aksi penawaran pending yang belum tersimpan, selesaikan dulu agar resmi tersimpan
+    if (pending && pending.kind === 'quote') {
+      await db.from('telegram_pending_actions').update({ status: 'done' }).eq('id', pending.id);
+      try {
+        await execQuote(chat_id, pending.payload);
+      } catch (_) {}
+      pending = null;
+    }
+
     const rawTarget = trimmed
-      .replace(/(?:^|\s)(?:bro|deal|sepakat|disepakati|setuju|diterima|deal\s*ya|jadi\s*pasang|acc|sudah|udah|proje(?:ct|ck|k|c)|proyek|pekerjaan|penawaran|quote|faktur|invoice|pak|bu|haji|om|mas|ya|dong|oke|ok|tolong)(?:\s|$)/gi, ' ')
+      .replace(/(?:^|\s)(?:bro|deal|sepakat|disepakati|setuju|diterima|di\s*terima|deal\s*ya|jadi\s*pasang|acc|sudah|udah|proje(?:ct|ck|k|c)|proyek|pekerjaan|penawaran|quote|faktur|invoice|pak|bu|haji|om|mas|ya|dong|oke|ok|tolong)(?:\s|$)/gi, ' ')
       .trim();
     const targetAmount = extractTargetAmount(trimmed);
-    const target = stripNominalFromText(rawTarget) || chatContext?.client_name || '';
+    let target = stripNominalFromText(rawTarget) || chatContext?.client_name || '';
+
+    if (!target || /^(terakhir|last|terbaru|ini|itu|nya)$/i.test(target)) {
+      if (chatContext?.client_name) {
+        target = chatContext.client_name;
+      } else {
+        const { data: latestQ } = await db.from('quotes').select('to_client').order('created_at', { ascending: false }).limit(1).single();
+        if (latestQ?.to_client) target = latestQ.to_client;
+      }
+    }
+
     r = {
       intent: 'deal_project',
       target_text: target,
@@ -2100,7 +2160,24 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
       target_text: target || chatContext?.client_name || 'terakhir',
       reply: 'Menyiapkan kartu garansi...',
     };
-  } else if (isInvoiceQuery && !/(?:modal|jual)\s*[:=]?\s*\d+/i.test(trimmed)) {
+  } else if (isCreateInvoice) {
+    const rawTarget = trimmed
+      .replace(/^(?:bro\s+)?(?:buat(?:kan)?|bikin|terbitkan)\s+(?:faktur|invoice)\s*(?:dp|uang muka)?/i, '')
+      .replace(/^(?:bro\s+)?(?:buat\s+)?(?:faktur|invoice)\s*(?:dp|uang muka)?/i, '')
+      .replace(/^(?:untuk|atas nama|nama|punya|milik|ke|pak)\s+/i, '')
+      .trim();
+    const target = stripNominalFromText(rawTarget) || chatContext?.client_name || '';
+    const dpPercent = /\bdp\s*(\d+)%/i.exec(trimmed)?.[1] ? parseInt(/\bdp\s*(\d+)%/i.exec(trimmed)![1], 10) : (/\bdp\b|uang\s*muka/i.test(trimmed) ? 50 : undefined);
+    const targetAmount = extractTargetAmount(trimmed);
+    r = {
+      intent: 'create_invoice',
+      target_text: target,
+      client_name: target,
+      down_payment_percent: dpPercent,
+      down_payment_amount: targetAmount,
+      reply: 'Menyiapkan draft faktur tagihan...',
+    };
+  } else if (isInvoiceQuery && !/(?:modal|jual)\s*[:=]?\s*\d+/i.test(trimmed) && !isCreateInvoice) {
     const rawTarget = isInvoiceQuery[1]?.replace(/^(?:untuk|atas nama|nama|punya|milik|ke|pak)\s+/i, '').trim();
     const targetAmount = extractTargetAmount(trimmed);
     const target = stripNominalFromText(rawTarget);
@@ -2111,7 +2188,7 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
       target_amount: targetAmount,
       reply: 'Mencari dokumen faktur...',
     };
-  } else if (isQuoteQuery && !/(?:modal|jual)\s*[:=]?\s*\d+/i.test(trimmed)) {
+  } else if (isQuoteQuery && !/(?:modal|jual)\s*[:=]?\s*\d+/i.test(trimmed) && !/(?:di\s*terima|diterima|deal|acc|setuju|sepakat)/i.test(trimmed)) {
     const rawTarget = isQuoteQuery[1]?.replace(/^(?:untuk|atas nama|nama|punya|milik|ke|pak)\s+/i, '').trim();
     const targetAmount = extractTargetAmount(trimmed);
     const target = stripNominalFromText(rawTarget);
@@ -2357,22 +2434,22 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
     }
   }
 
-  // Fallback custom items parser if AI missed extra_items
-  if (text && (!r.extra_items || r.extra_items.length === 0)) {
-    const customParsed = parseCustomItemsFromText(text);
+  // Reconcile custom items deterministically so LLM mistakes on qty/unit/price are prevented
+  if (text && (r.intent === 'create_quote' || r.intent === 'create_invoice' || !r.extra_items || r.extra_items.length === 0)) {
+    const customParsed = parseCustomItemsDetailed(text);
     if (customParsed.length > 0) {
-      r.extra_items = customParsed;
+      r.extra_items = reconcileCustomItems(r.extra_items, customParsed);
     }
   }
 
   // Regex fallback for client_address if user explicitly mentioned address but AI missed it
   if (!r.client_address && text) {
-    const addrMatch = text.match(/(?:alamat|lokasi)\s*[:=]?\s*([^\n\r]+)/i);
-    if (addrMatch) r.client_address = addrMatch[1].trim();
+    const fallbackAddr = extractAddressFallback(text);
+    if (fallbackAddr) r.client_address = fallbackAddr;
   }
 
   // Fallback target_text to active conversation context if empty or generic "terakhir"
-  const isGenericPrompt = !r.target_text || /^(terakhir|last|terbaru|kemarin|ini|itu|nya)$/i.test((r.target_text || '').trim());
+  const isGenericPrompt = !r.target_text || /^(terakhir|last|terbaru|kemarin|ini|itu|nya|klien|pelanggan|proyek|projek)$/i.test((r.target_text || '').trim());
   if (isGenericPrompt && !r.client_name && chatContext?.client_name) {
     if (['record_payment', 'get_pdf', 'get_receipt', 'get_surat_jalan', 'get_bast', 'get_warranty', 'share_location', 'deal_project', 'update_progress', 'edit_project', 'delete_project', 'delete_document'].includes(r.intent)) {
       r.target_text = chatContext.client_name;
@@ -2382,6 +2459,15 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
   switch (r.intent) {
     // ---------------------------------------------------- BUAT FAKTUR LANGSUNG (CREATE INVOICE)
     case 'create_invoice': {
+      if (!r.client_name || /^(terakhir|last|terbaru|ini|itu|nya)$/i.test(r.client_name)) {
+        if (chatContext?.client_name) {
+          r.client_name = chatContext.client_name;
+        } else {
+          const { data: latestQ } = await db.from('quotes').select('to_client').order('created_at', { ascending: false }).limit(1).single();
+          if (latestQ?.to_client) r.client_name = latestQ.to_client;
+        }
+      }
+
       if (!r.client_name) {
         return send(
           chat_id,
@@ -2391,6 +2477,7 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
 
       const pkg = packages.find((p) => p.id === r.package_id) ?? null;
       let items = cloneItems(pkg);
+      let inheritedTerms = '';
 
       // Jika item kosong, cari apakah klien ini punya penawaran tersimpan sebelumnya untuk ditarik itemnya
       // HANYA jika pesan Mas Wahyu TIDAK mencantumkan rincian item sendiri
@@ -2402,6 +2489,7 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
           // Pastikan nama klien benar-benar cocok dan bukan nama kosong
           if (match?.doc?.to_client && cleanSearchName(match.doc.to_client) === cleanSearchName(t)) {
             const exQuote = match.doc;
+            if (exQuote?.terms) inheritedTerms = exQuote.terms;
             if (exQuote?.quote_items && exQuote.quote_items.length > 0) {
               items = exQuote.quote_items.map((i: any) => ({
                 description: i.description,
@@ -2472,6 +2560,8 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
       let dp = Number(r.down_payment_amount || 0);
       if (r.down_payment_percent != null && dp === 0) {
         dp = Math.round((total * r.down_payment_percent) / 100);
+      } else if (dp === 0 && /\bdp\b|uang\s*muka/i.test(text)) {
+        dp = Math.round(total * 0.5); // Default DP 50%
       }
 
       const payload = {
@@ -2489,7 +2579,7 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
         doc_category: docCategory,
         terms: isStore
           ? `[CATEGORY:partner_service]\n1. Faktur ini khusus tagihan jasa instalasi teknis & akomodasi lapangan.\n2. Pembayaran ditransfer ke rekening resmi BCA 5135400278 a.n Muhammad Wahyu.\n3. Garansi instalasi kabel & kerapian 3 bulan sejak tanggal faktur.`
-          : (pkg?.defaultTerms ?? ''),
+          : (r.terms || inheritedTerms || pkg?.defaultTerms || ''),
       };
 
       const id = await savePending(chat_id, 'invoice', payload);
@@ -2737,7 +2827,9 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
       // 8. Jika SN diupdate, kirim juga Sertifikat Garansi Digital terbaru PDF + link web live
       const publicWarrantyUrl = instId ? `${APP_URL}/garansi/${instId}` : `${APP_URL}/garansi/${doc.id}`;
       if (snNvr || snHdd) {
-        const warNumber = `WAR/BE-CCTV/${nowParts().y}/${String(docNumber).split('/').pop() || '001'}`;
+        const isPos = detectIsPos(itemsList);
+        const cat = isPos ? 'BE-POS' : 'BE-CCTV';
+        const warNumber = `WAR/${cat}/${nowParts().y}/${String(docNumber).split('/').pop() || '001'}`;
         const warPdf = generateBorneoDocumentPdf({
           type: 'warranty',
           docNumber: warNumber,
@@ -2900,6 +2992,7 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
         row3.push({ text: '🧾 Faktur Tagihan', data: `pdf:${invoice.id}` });
         if (invoice.status !== 'Lunas') row3.push({ text: '💰 Tandai Lunas', data: `pay_lunas:${invoice.id}` });
       } else if (quote?.id) {
+        row3.push({ text: '🧾 Buat Faktur DP 50%', data: `faktur_dp:${quote.id}` });
         row3.push({ text: '📄 Cetak Penawaran', data: `pdf:${quote.id}` });
         row3.push({ text: '📜 Cetak BAST', data: `bast:${quote.id}` });
       }
@@ -3001,12 +3094,15 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
     case 'update_progress':
     case 'edit_project': {
       let t = (r.target_text || r.client_name || '').trim();
-      const isGeneric = !t || /^(terakhir|last|terbaru|ini|itu|nya)$/i.test(t);
+      const isGeneric = !t || /^(terakhir|last|terbaru|ini|itu|nya|klien|pelanggan|proyek|projek)$/i.test(t);
       if (isGeneric && chatContext?.client_name) {
         t = chatContext.client_name;
       }
 
       let inst: any = await findInstallation(t);
+      if (!inst && chatContext?.client_name) {
+        inst = await findInstallation(chatContext.client_name);
+      }
       if (!inst && t) {
         // Fallback: cek apakah proyek ada di tabel projects
         const cleanT = cleanSearchName(t);
@@ -3444,7 +3540,9 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
       );
 
       // 7. Generate & Kirim Sertifikat Garansi Digital PDF
-      const warNumber = `WAR/BE-CCTV/${nowParts().y}/${String(quote?.quote_number || invNumber).split('/').pop()}`;
+      const isPos = detectIsPos(quote?.quote_items || inst?.quotes?.quote_items);
+      const cat = isPos ? 'BE-POS' : 'BE-CCTV';
+      const warNumber = `WAR/${cat}/${nowParts().y}/${String(quote?.quote_number || invNumber).split('/').pop()}`;
       const warrantyPdfBytes = generateBorneoDocumentPdf({
         type: 'warranty',
         docNumber: warNumber,
@@ -3515,7 +3613,9 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
       const items = (isInv ? doc.invoice_items : doc.quote_items) || [];
       const docNum = isInv ? doc.invoice_number : doc.quote_number;
 
-      const sjNumber = `SJ/BE-CCTV/${nowParts().y}/${String(docNum).split('/').pop() || '001'}`;
+      const isPos = detectIsPos(items);
+      const cat = isPos ? 'BE-POS' : 'BE-CCTV';
+      const sjNumber = `SJ/${cat}/${nowParts().y}/${String(docNum).split('/').pop() || '001'}`;
       const pdfBytes = generateBorneoDocumentPdf({
         type: 'surat_jalan',
         docNumber: sjNumber,
@@ -3562,7 +3662,9 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
         .limit(1)
         .maybeSingle();
 
-      const bastNumber = `BAST/BE-CCTV/${nowParts().y}/${String(docNum).split('/').pop() || '001'}`;
+      const isPos = detectIsPos(items);
+      const cat = isPos ? 'BE-POS' : 'BE-CCTV';
+      const bastNumber = `BAST/${cat}/${nowParts().y}/${String(docNum).split('/').pop() || '001'}`;
       const pdfBytes = generateBorneoDocumentPdf({
         type: 'bast',
         docNumber: bastNumber,
@@ -3657,7 +3759,9 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
       
       const docNum = docObj ? (docType === 'invoice' ? docObj.invoice_number : docObj.quote_number) : (inst?.quotes?.quote_number || '001');
       const numCode = String(docNum).split('/').pop() || '001';
-      const warNumber = `WAR/BE-CCTV/${nowParts().y}/${numCode}`;
+      const isPos = detectIsPos(items);
+      const cat = isPos ? 'BE-POS' : 'BE-CCTV';
+      const warNumber = `WAR/${cat}/${nowParts().y}/${numCode}`;
 
       // Auto-insert cctv_installations if missing so live web link works
       if (!inst) {
@@ -4086,15 +4190,30 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
         });
       }
 
+      const isPos = items.some((it: any) =>
+        /kasir|pos|komputer\s*kasir|pc\s*kasir|mesin\s*kasir|printer\s*thermal|barcode|drawer|ketoko|ipos/i.test(it.description || '')
+      ) || /kasir|pos/i.test(text);
+
+      let customTerms = pkg?.defaultTerms ?? '';
+      if (isStore) {
+        customTerms = `[CATEGORY:partner_service]\n1. Penawaran ini khusus mencakup jasa instalasi teknis, konfigurasi, dan biaya akomodasi lapangan.\n2. Seluruh unit/material utama disediakan langsung oleh pihak Toko/Pemberi Kerja.\n3. Pembayaran jasa diselesaikan setelah serah terima pekerjaan (BAST).`;
+      } else if (isPos) {
+        customTerms = `1. Garansi unit 1 tahun.\n2. Gratis support selama pemakaian.\n3. Pembayaran DP 50% saat jadwal disepakati, pelunasan 50% setelah selesai.`;
+      }
+
+      let resolvedAddress = r.client_address || '';
+      const mapsInText = (text + ' ' + (r.client_address || '')).match(MAPS_URL_REGEX);
+      if (mapsInText || resolvedAddress) {
+        resolvedAddress = await resolveCleanAddress(resolvedAddress, mapsInText ? mapsInText[1] : undefined);
+      }
+
       const payload = {
         client_name: r.client_name,
         client_phone: r.client_phone || '',
-        client_address: r.client_address || '',
+        client_address: resolvedAddress,
         package_id: pkg?.id ?? null,
         package_name: pkg?.shortName ?? null,
-        terms: isStore
-          ? `[CATEGORY:partner_service]\n1. Penawaran ini khusus mencakup jasa instalasi teknis, konfigurasi, dan biaya akomodasi lapangan.\n2. Seluruh unit/material utama disediakan langsung oleh pihak Toko/Pemberi Kerja.\n3. Pembayaran jasa diselesaikan setelah serah terima pekerjaan (BAST).`
-          : (pkg?.defaultTerms ?? ''),
+        terms: customTerms,
         items,
         discount_amount: r.discount_amount || 0,
         total_cost_override: r.total_cost_override || null,
@@ -4142,8 +4261,12 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
           if (r.sn_nvr) p.sn_nvr = r.sn_nvr;
           if (r.sn_hdd) p.sn_hdd = r.sn_hdd;
           if (r.client_name) p.client_name = r.client_name;
-          if (r.client_address) p.client_address = r.client_address;
           if (r.client_phone) p.client_phone = r.client_phone;
+          const mapsInInv = (text + ' ' + (r.client_address || '')).match(MAPS_URL_REGEX);
+          if (mapsInInv || r.client_address) {
+            const cleaned = await resolveCleanAddress(r.client_address, mapsInInv ? mapsInInv[1] : undefined);
+            if (cleaned) p.client_address = cleaned;
+          }
           await db.from('telegram_pending_actions').update({ payload: p }).eq('id', pending.id);
           return showPending(chat_id, pending.id, 'invoice', p);
         }
@@ -4191,7 +4314,19 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
       if (r.discount_amount != null) p.discount_amount = r.discount_amount;
       if (r.client_name) p.client_name = r.client_name;
       if (r.client_phone) p.client_phone = r.client_phone;
-      if (r.client_address) p.client_address = r.client_address;
+      
+      const mapsInQuote = (text + ' ' + (r.client_address || '')).match(MAPS_URL_REGEX);
+      if (mapsInQuote || r.client_address) {
+        const cleaned = await resolveCleanAddress(r.client_address, mapsInQuote ? mapsInQuote[1] : undefined);
+        if (cleaned) p.client_address = cleaned;
+      }
+      
+      const isPosAfterMod = (p.items || []).some((it: any) =>
+        /kasir|pos|komputer\s*kasir|pc\s*kasir|mesin\s*kasir|printer\s*thermal|barcode|drawer|ketoko|ipos/i.test(it.description || '')
+      );
+      if (isPosAfterMod && (!p.terms || /kamera|nvr|dvr/i.test(p.terms))) {
+        p.terms = '1. Garansi unit 1 tahun.\n2. Gratis support selama pemakaian.\n3. Pembayaran DP 50% saat jadwal disepakati, pelunasan 50% setelah selesai.';
+      }
       if (r.proactive_note) p.proactive_note = r.proactive_note;
 
       await db.from('telegram_pending_actions').update({ payload: p }).eq('id', pending.id);
@@ -4257,7 +4392,8 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
       );
 
       await setChatContext(chat_id, { client_name: doc.to_client, doc_id: doc.id, doc_type: docType });
-      const waDraft = makeWhatsAppText(isInv ? 'invoice' : 'quote', docNum, doc.to_client, tot, doc.down_payment_amount);
+      const isPos = detectIsPos(items);
+      const waDraft = makeWhatsAppText(isInv ? 'invoice' : 'quote', docNum, doc.to_client, tot, doc.down_payment_amount, undefined, 'standard', undefined, isPos);
       return send(chat_id, waDraft, buildDocActionButtons(doc.id, doc.to_client, undefined, isInv ? 'invoice' : 'quote'));
     }
 
@@ -4654,18 +4790,27 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
   }
 }
 
+function detectIsPos(items: any[] = [], text = ''): boolean {
+  const combined = (items.map((i: any) => i.description || '').join(' ') + ' ' + text).toLowerCase();
+  const hasPos = /kasir|pos\b|komputer|printer|barcode|drawer|laci|ketoko|program kasir/i.test(combined);
+  const hasCctv = /cctv|kamera|camera|nvr|dvr|channel|ch\b|coaxial/i.test(combined);
+  return hasPos && !hasCctv;
+}
+
 // ------------------------------------------------------------------ eksekusi konfirmasi database
-async function nextQuoteNumber(): Promise<string> {
+async function nextQuoteNumber(isPos = false): Promise<string> {
   const { y, m } = nowParts();
-  const prefix = `QUO/BE-CCTV/${ROMAN[m - 1]}/${y}/`;
+  const cat = isPos ? 'BE-POS' : 'BE-CCTV';
+  const prefix = `QUO/${cat}/${ROMAN[m - 1]}/${y}/`;
   const { data } = await db.from('quotes').select('quote_number').eq('user_id', OWNER_ID).like('quote_number', `${prefix}%`);
   const max = (data ?? []).reduce((mx: number, r: any) => Math.max(mx, parseInt(String(r.quote_number).split('/').pop() || '0', 10) || 0), 0);
   return `${prefix}${String(max + 1).padStart(3, '0')}`;
 }
 
-async function nextInvoiceNumber(): Promise<string> {
+async function nextInvoiceNumber(isPos = false): Promise<string> {
   const { y, m } = nowParts();
-  const prefix = `INV/BE-CCTV/${ROMAN[m - 1]}/${y}/`;
+  const cat = isPos ? 'BE-POS' : 'BE-CCTV';
+  const prefix = `INV/${cat}/${ROMAN[m - 1]}/${y}/`;
   const { data } = await db.from('invoices').select('invoice_number').eq('user_id', OWNER_ID).like('invoice_number', `${prefix}%`);
   const max = (data ?? []).reduce((mx: number, r: any) => Math.max(mx, parseInt(String(r.invoice_number).split('/').pop() || '0', 10) || 0), 0);
   return `${prefix}${String(max + 1).padStart(3, '0')}`;
@@ -4690,7 +4835,8 @@ async function execQuote(chat_id: number, p: any): Promise<void> {
     }).select('id').single();
     clientId = nc?.id ?? null;
   }
-  const number = await nextQuoteNumber();
+  const isPos = detectIsPos(p.items);
+  const number = await nextQuoteNumber(isPos);
   const valid = new Date(Date.now() + 14 * 86400000).toISOString();
   const quoteTerms = isStore
     ? `[CATEGORY:partner_service]\n1. Penawaran ini khusus mencakup jasa instalasi teknis, konfigurasi, dan biaya akomodasi lapangan.\n2. Seluruh unit/material utama disediakan langsung oleh pihak Toko/Pemberi Kerja.\n3. Pembayaran jasa diselesaikan setelah serah terima pekerjaan (BAST).`
@@ -4700,7 +4846,7 @@ async function execQuote(chat_id: number, p: any): Promise<void> {
     user_id: OWNER_ID, quote_number: number, status: 'Draf', client_id: clientId,
     from_company: profile?.company_name || 'Borneo Etam', from_address: profile?.company_address || '', from_website: profile?.company_website || '',
     to_client: name, to_address: p.client_address || '', to_phone: p.client_phone || '',
-    title: isStore ? `Penawaran Jasa & Subkon - ${name}` : `Penawaran ${p.package_name || 'Custom'} - ${name}`,
+    title: isStore ? `Penawaran Jasa & Subkon - ${name}` : (isPos ? `Penawaran Pengadaan Komputer Kasir POS - ${name}` : `Penawaran ${p.package_name || 'Custom'} - ${name}`),
     discount_amount: p.discount_amount || 0, tax_amount: 0,
     terms: quoteTerms, attachments: [],
     created_at: new Date().toISOString(), valid_until: valid,
@@ -4743,17 +4889,29 @@ async function execQuote(chat_id: number, p: any): Promise<void> {
     `📄 <b>${isStore ? 'Surat Penawaran Jasa &amp; Subkon (Toko)' : 'Surat Penawaran Resmi'}: <code>${esc(number)}</code></b>\nKlien/Toko: <b>${esc(name)}</b>\nTotal: <b>${rp(tot)}</b>\nEstimasi Laba: <b>${rp(laba)}</b>`
   );
 
-  const waDraft = makeWhatsAppText('quote', number, name, tot, 0, undefined, docCategory);
+  const quoteSuffix = (number.match(/(\d+)$/) || [null, ''])[1] || quote.id.slice(0, 8);
+  const portalUrl = `${APP_URL}/p/${quoteSuffix}`;
+  const clientPortalUrl = `${APP_URL}/k/${quoteSuffix}`;
+  const waDraft = makeWhatsAppText('quote', number, name, tot, 0, undefined, docCategory, portalUrl, isPos);
+
   await send(
     chat_id,
-    `<b>✅ Penawaran Berhasil Dibuat &amp; Tersimpan!</b>\n\n${waDraft}\n\n<i>Kalau konsumen sudah konfirmasi deal, cukup balas: <b>"Deal bro, lanjut buat proyek"</b> atau klik tombol di bawah:</i>`,
+    `<b>✅ Penawaran Berhasil Dibuat &amp; Tersimpan!</b>\n\n` +
+    `🔗 <b>Link Singkat Penawaran:</b>\n<a href="${portalUrl}">${portalUrl}</a>\n\n` +
+    `🌐 <b>Portal Konsumen:</b>\n<a href="${clientPortalUrl}">${clientPortalUrl}</a>\n\n` +
+    `${waDraft}\n\n` +
+    `<i>Kalau konsumen sudah konfirmasi deal, cukup balas: <b>"Deal bro, lanjut buat proyek"</b> atau klik tombol di bawah:</i>`,
     [
       [
-        { text: '🤝 Konfirmasi Deal & Buat Proyek', data: `deal:${quote.id}` },
-        { text: '📦 Cetak Surat Jalan', data: `sj:${quote.id}` },
+        { text: '📄 Buka Penawaran', url: portalUrl },
+        { text: '🌐 Portal Konsumen', url: clientPortalUrl },
       ],
       [
-        { text: '📄 Unduh PDF Penawaran', data: `pdf:${quote.id}` },
+        { text: '📥 Unduh PDF', data: `pdf:${quote.id}` },
+        { text: '🤝 Deal & Buat Proyek', data: `deal:${quote.id}` },
+      ],
+      [
+        { text: '📦 Cetak Surat Jalan', data: `sj:${quote.id}` },
       ],
     ]
   );
@@ -4780,7 +4938,8 @@ async function execInvoice(chat_id: number, p: any): Promise<void> {
     clientId = nc?.id ?? null;
   }
 
-  const number = await nextInvoiceNumber();
+  const isPos = detectIsPos(p.items);
+  const number = await nextInvoiceNumber(isPos);
   const sub = subtotal(p.items);
   const discount = Number(p.discount_amount || 0);
   const tot = Math.max(0, sub - discount);
@@ -4792,6 +4951,10 @@ async function execInvoice(chat_id: number, p: any): Promise<void> {
   if (p.notes) {
     invoiceTerms = invoiceTerms ? `${invoiceTerms}\n\nCatatan: ${p.notes}` : `Catatan: ${p.notes}`;
   }
+
+  const defaultTitle = isPos
+    ? (dp > 0 && dp < tot ? `Faktur Uang Muka (DP 50%) Pengadaan Komputer Kasir POS - ${name}` : `Faktur Pengadaan Komputer Kasir POS - ${name}`)
+    : (dp > 0 && dp < tot ? `Faktur Uang Muka (DP 50%) Pemasangan CCTV - ${name}` : `Faktur Pemasangan CCTV - ${name}`);
 
   const { data: inv, error } = await db.from('invoices').insert({
     user_id: OWNER_ID,
@@ -4806,7 +4969,7 @@ async function execInvoice(chat_id: number, p: any): Promise<void> {
     to_client: name,
     to_address: p.client_address || '',
     to_phone: p.client_phone || '',
-    title: isStore ? `Faktur Jasa & Subkon - ${name}` : (p.title || `Faktur Pemasangan CCTV - ${name}`),
+    title: isStore ? `Faktur Jasa & Subkon - ${name}` : (p.title || defaultTitle),
     discount_amount: discount,
     tax_amount: 0,
     down_payment_amount: dp,
@@ -4900,7 +5063,7 @@ async function execInvoice(chat_id: number, p: any): Promise<void> {
   );
 
   const publicWarrantyUrl = instId ? `${APP_URL}/garansi/${instId}` : undefined;
-  const waDraft = makeWhatsAppText('invoice', number, name, tot, dp, publicWarrantyUrl, docCategory);
+  const waDraft = makeWhatsAppText('invoice', number, name, tot, dp, publicWarrantyUrl, docCategory, undefined, isPos);
 
   const actionButtons: { text: string; data?: string; url?: string }[][] = [];
   const row1: any[] = [{ text: '📜 Cetak BAST', data: `bast:${inv.id}` }];
@@ -4952,6 +5115,10 @@ async function handleCallback(cb: any) {
   }
   if (action === 'deal') {
     await handleText(chat_id, `deal proyek ${id}`);
+    return;
+  }
+  if (action === 'faktur_dp') {
+    await handleText(chat_id, `buat faktur dp`);
     return;
   }
   if (action === 'pay_lunas') {
@@ -5296,7 +5463,9 @@ async function saveInstallationPhoto(
   const { data: urlData } = db.storage
     .from('document_attachments')
     .getPublicUrl(storagePath);
-  const photoWebpUrl = urlData.publicUrl;
+  const photoWebpUrl = APP_URL
+    ? `${APP_URL}/storage/v1/object/public/document_attachments/${storagePath}`
+    : urlData.publicUrl;
 
   // 4. Update data foto di cctv_installations secara atomik (bisa banyak foto tanpa race condition)
   const updatedPhotos = await addPhotoToInstallation(targetInst.id, photoWebpUrl, isCover);
@@ -5537,12 +5706,24 @@ async function handlePhotoUpload(chat_id: number, photo: any, cap: string, chatC
 }
 
 // ------------------------------------------------------------------ webhook & hybrid failover gateway
-Deno.serve(async (req) => {
+Deno.serve({ port: Number(env('PORT')) || 8001 }, async (req) => {
+  // K5 (Tahap 0): SEMUA request wajib membawa secret webhook Telegram, TERMASUK GET.
+  // Sebelumnya cabang GET ?heal=1/?sync=1 berjalan SEBELUM cek secret, sehingga siapa
+  // saja bisa memicu healAllProjects() (hapus/gabung data proyek & klien) tanpa auth.
+  // ALLOWED_ID adalah id pengirim Telegram dan hanya bisa dicek pada update POST
+  // (GET tidak punya pengirim Telegram), jadi gerbang untuk GET adalah secret ini.
+  // Owner yang memicu heal manual wajib mengirim header
+  // x-telegram-bot-api-secret-token (mis. via curl -H), atau memakai perintah Telegram.
+  if (!WEBHOOK_SECRET || req.headers.get('x-telegram-bot-api-secret-token') !== WEBHOOK_SECRET) {
+    return new Response('forbidden', { status: 401 });
+  }
+
   if (req.method === 'GET') {
     const url = new URL(req.url);
     const homeLabUrl = (env('BORNEO_HOMELAB_URL') || '').trim().replace(/\/$/, '');
 
-    // Endpoint auto-heal & relink seluruh proyek, klien, faktur, dan penawaran
+    // Endpoint auto-heal & relink seluruh proyek, klien, faktur, dan penawaran.
+    // Kini berada SETELAH cek secret di atas -- tidak lagi bisa dipanggil publik.
     if (url.searchParams.get('heal') === '1' || url.searchParams.get('sync') === '1') {
       const healed = await healAllProjects();
       return new Response(JSON.stringify({
@@ -5569,9 +5750,7 @@ Deno.serve(async (req) => {
   }
 
   if (req.method !== 'POST') return new Response('ok');
-  if (!WEBHOOK_SECRET || req.headers.get('x-telegram-bot-api-secret-token') !== WEBHOOK_SECRET) {
-    return new Response('forbidden', { status: 401 });
-  }
+  // Cek secret webhook sudah dilakukan di atas handler (berlaku untuk GET & POST).
   let update: any;
   try { update = await req.json(); } catch { return new Response('ok'); }
 

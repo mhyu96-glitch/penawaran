@@ -1,11 +1,9 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0'
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-}
+import { getCorsHeaders } from '../_shared/cors.ts'
 
 Deno.serve(async (req) => {
+  const corsHeaders = getCorsHeaders(req)
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders })
   }
@@ -28,15 +26,17 @@ Deno.serve(async (req) => {
 
     if (error || !invoice) throw new Error('Invoice not found');
 
-    // 2. Ambil Server Key dari profil user pemilik invoice
+    // 2. Ambil mode produksi dari profil user pemilik invoice.
+    //    Server key TIDAK lagi dibaca dari profiles (S6, Tahap 1) —
+    //    satu-satunya sumber adalah Supabase secret MIDTRANS_SERVER_KEY.
     const { data: profile } = await supabaseAdmin
       .from('profiles')
-      .select('midtrans_server_key, midtrans_is_production')
+      .select('midtrans_is_production')
       .eq('id', invoice.user_id)
       .single();
 
-    // 3. Gunakan Server Key user, fallback ke Env Var jika user belum setting (untuk backward compatibility)
-    const midtransServerKey = profile?.midtrans_server_key || Deno.env.get('MIDTRANS_SERVER_KEY');
+    // 3. Server Key hanya dari env (Supabase secrets). Tanpa fallback profil.
+    const midtransServerKey = Deno.env.get('MIDTRANS_SERVER_KEY');
     const isProduction = profile?.midtrans_is_production ?? false;
 
     if (!midtransServerKey) throw new Error('Konfigurasi Midtrans (Server Key) belum diatur oleh pemilik faktur.');
@@ -106,7 +106,11 @@ Deno.serve(async (req) => {
     })
 
   } catch (e) {
-    return new Response(JSON.stringify({ error: e.message }), {
+    // M3, Tahap 3: jangan kembalikan e.message mentah ke client (bisa
+    // membocorkan detail internal seperti nama kolom/tabel). Detail tetap
+    // di log server.
+    console.error('Edge function error:', e)
+    return new Response(JSON.stringify({ error: 'Terjadi kesalahan server.' }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     })

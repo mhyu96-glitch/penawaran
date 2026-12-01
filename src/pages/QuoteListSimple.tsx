@@ -320,6 +320,16 @@ const QuoteListSimple = () => {
         </span>
       );
     }
+    // S4, Tahap 2: status 'Kedaluwarsa' ditulis cron quote-expiry-check.
+    // Bukan 'Ditolak' — kedaluwarsa bukan keputusan klien.
+    if (s === 'kedaluwarsa' || s === 'expired') {
+      return (
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/10 px-2.5 py-1 text-xs font-bold text-amber-600 dark:text-amber-400 border border-amber-500/20">
+          <Clock className="h-3.5 w-3.5" />
+          Kedaluwarsa
+        </span>
+      );
+    }
     return (
       <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-500/10 px-2.5 py-1 text-xs font-bold text-slate-600 dark:text-slate-400 border border-slate-500/20">
         <Clock className="h-3.5 w-3.5" />
@@ -657,13 +667,13 @@ const QuoteListSimple = () => {
                             </>
                           )}
 
-                          <Button asChild variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-muted-foreground hover:text-foreground">
+                          <Button asChild variant="ghost" size="icon" className="h-10 w-10 rounded-lg text-muted-foreground hover:text-foreground" aria-label="Lihat penawaran">
                             <Link to={`/quote/${quote.id}`} title="Lihat">
                               <Eye className="h-4 w-4" />
                             </Link>
                           </Button>
 
-                          <Button asChild variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-muted-foreground">
+                          <Button asChild variant="ghost" size="icon" className="h-10 w-10 rounded-lg text-muted-foreground" aria-label="Edit penawaran">
                             <Link to={`/quote/edit/${quote.id}`} title="Edit">
                               <Pencil className="h-4 w-4" />
                             </Link>
@@ -671,7 +681,7 @@ const QuoteListSimple = () => {
 
                           <AlertDialog>
                             <AlertDialogTrigger asChild>
-                              <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-rose-500">
+                              <Button variant="ghost" size="icon" className="h-10 w-10 rounded-lg text-rose-500" aria-label="Hapus penawaran">
                                 <Trash2 className="h-4 w-4" />
                               </Button>
                             </AlertDialogTrigger>
@@ -842,15 +852,15 @@ const QuoteListSimple = () => {
 
                               {/* Grup Tombol Ikon (Lihat, Edit, Hapus) */}
                               <div className="inline-flex items-center rounded-lg border border-border/70 bg-muted/25 p-0.5 shrink-0">
-                                <Button asChild variant="ghost" size="icon" className="h-6 w-6 rounded-md text-muted-foreground hover:text-foreground hover:bg-background" title="Lihat Detail Penawaran">
+                                <Button asChild variant="ghost" size="icon" className="h-10 w-10 rounded-md text-muted-foreground hover:text-foreground hover:bg-background" title="Lihat Detail Penawaran" aria-label="Lihat Detail Penawaran">
                                   <Link to={`/quote/${quote.id}`}><Eye className="h-3.5 w-3.5" /></Link>
                                 </Button>
-                                <Button asChild variant="ghost" size="icon" className="h-6 w-6 rounded-md text-muted-foreground hover:text-foreground hover:bg-background" title="Edit Penawaran">
+                                <Button asChild variant="ghost" size="icon" className="h-10 w-10 rounded-md text-muted-foreground hover:text-foreground hover:bg-background" title="Edit Penawaran" aria-label="Edit Penawaran">
                                   <Link to={`/quote/edit/${quote.id}`}><Pencil className="h-3.5 w-3.5" /></Link>
                                 </Button>
                                 <AlertDialog>
                                   <AlertDialogTrigger asChild>
-                                    <Button variant="ghost" size="icon" className="h-6 w-6 rounded-md text-rose-500 hover:bg-rose-500/15 hover:text-rose-400" title="Hapus Penawaran">
+                                    <Button variant="ghost" size="icon" className="h-10 w-10 rounded-md text-rose-500 hover:bg-rose-500/15 hover:text-rose-400" title="Hapus Penawaran" aria-label="Hapus Penawaran">
                                       <Trash2 className="h-3.5 w-3.5" />
                                     </Button>
                                   </AlertDialogTrigger>

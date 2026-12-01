@@ -139,11 +139,21 @@ describe('clientService', () => {
 
   describe('deleteClient', () => {
     it('should delete a client successfully', async () => {
-      const mockFrom = {
-        delete: vi.fn().mockReturnThis(),
-        eq: vi.fn().mockResolvedValue({ error: null }),
+      // S10, Tahap 2 — mock harus mendukung chaining .eq().eq(): service
+      // memanggil .delete().eq('id', ...).eq('user_id', ...) lalu await.
+      // .eq pertama mengembalikan builder (chainable), .eq kedua
+      // mengembalikan promise hasil akhir. Sebelumnya mock hanya punya
+      // satu .eq yang me-resolve, sehingga .eq kedua tidak ada
+      // ("...eq is not a function").
+      const mockFrom: any = {
+        delete: vi.fn(),
+        eq: vi.fn(),
       };
-      
+      mockFrom.delete.mockReturnValue(mockFrom);
+      mockFrom.eq
+        .mockReturnValueOnce(mockFrom)
+        .mockResolvedValue({ error: null });
+
       (supabase.from as any).mockReturnValue(mockFrom);
 
       const result = await deleteClient('client-1');

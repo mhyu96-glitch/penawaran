@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
-import { formatCurrency, calculateItemTotal, calculateSubtotal, calculateTotal, cn } from '@/lib/utils';
+import { formatCurrency, calculateItemTotal, calculateSubtotal, calculateTotal, cn, firstJoin } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
 
@@ -108,7 +108,7 @@ const ProfitabilityReports = () => {
       if (error) {
         console.error('Error fetching invoices for profitability report:', error);
       } else {
-        setInvoices((data as InvoiceData[]) || []);
+        setInvoices(((data || []) as any[]).map((inv) => ({ ...inv, clients: firstJoin(inv.clients), projects: firstJoin(inv.projects) })) as InvoiceData[]);
       }
     } catch (err) {
       console.error(err);

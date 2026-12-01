@@ -3,41 +3,20 @@ import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useParams } from "react-router-dom";
 import Index from "./pages/Index";
 import NotFound from "./pages/NotFound";
-import QuoteGenerator from "./pages/QuoteGenerator";
 import { AuthProvider } from "./contexts/SessionContext";
 import Login from "./pages/Login";
 import ProtectedRoute from "./components/ProtectedRoute";
-import QuoteListSimple from "./pages/QuoteListSimple";
-import QuoteView from "./pages/QuoteView";
 import Profile from "./pages/Profile";
 import SharedLayout from "./components/SharedLayout";
-import ClientList from "./pages/ClientList";
-import Dashboard from "./pages/Dashboard";
 import ItemList from "./pages/ItemList";
-import Settings from "./pages/Settings";
-import ClientDetail from "./pages/ClientDetail";
-import InvoiceList from "./pages/InvoiceList";
-import InvoiceGenerator from "./pages/InvoiceGenerator";
-import InvoiceView from "./pages/InvoiceView";
-import ExpenseList from "./pages/ExpenseList";
-import Reports from "./pages/Reports";
-import ProfitabilityReports from "./pages/ProfitabilityReports";
 import PublicQuoteView from "./pages/PublicQuoteView";
 import PublicInvoiceView from "./pages/PublicInvoiceView";
 import ClientPortal from "./pages/ClientPortal";
-import ProjectPartnerPortal from "./pages/ProjectPartnerPortal";
 import { ThemeProvider } from "./components/ThemeProvider";
-import ExpenseReport from "./pages/ExpenseReport";
-import ProjectList from "./pages/ProjectList";
-import ProjectDetail from "./pages/ProjectDetail";
-import ProfitLossReport from "./pages/ProfitLossReport";
-import Automation from "./pages/Automation";
-import ProjectCalendar from "./pages/ProjectCalendar";
-import RecurringInvoiceList from "./pages/RecurringInvoiceList";
-import PartnerStatementReport from "./pages/PartnerStatementReport";
+import ExpenseList from "./pages/ExpenseList";
 
 // Glass Morphism Pages
 import DashboardGlass from "./pages/DashboardGlass";
@@ -49,12 +28,59 @@ import InvoiceFormGlass from "./pages/InvoiceFormGlass";
 import ClientListGlass from "./pages/ClientListGlass";
 import { GlassErrorBoundary } from "./components/glass/GlassErrorBoundary";
 
+// S11, Tahap 2 — code-split: halaman besar di-lazy() supaya tidak masuk
+// chunk utama. Yang tetap eager hanya halaman kecil / yang dibutuhkan
+// langsung (Index, Login, NotFound, Profile, ItemList, ExpenseList,
+// halaman publik). Routing tidak diubah; fallback Suspense yang sudah ada
+// (di bawah) yang tampil saat chunk halaman dimuat.
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const QuoteListSimple = lazy(() => import("./pages/QuoteListSimple"));
+const QuoteView = lazy(() => import("./pages/QuoteView"));
+const QuoteGenerator = lazy(() => import("./pages/QuoteGenerator"));
+const ClientList = lazy(() => import("./pages/ClientList"));
+const ClientDetail = lazy(() => import("./pages/ClientDetail"));
+const InvoiceList = lazy(() => import("./pages/InvoiceList"));
+const InvoiceGenerator = lazy(() => import("./pages/InvoiceGenerator"));
+const InvoiceView = lazy(() => import("./pages/InvoiceView"));
+const Reports = lazy(() => import("./pages/Reports"));
+const ProfitabilityReports = lazy(() => import("./pages/ProfitabilityReports"));
+const ExpenseReport = lazy(() => import("./pages/ExpenseReport"));
+const ProfitLossReport = lazy(() => import("./pages/ProfitLossReport"));
+const PartnerStatementReport = lazy(() => import("./pages/PartnerStatementReport"));
+const ProjectList = lazy(() => import("./pages/ProjectList"));
+const ProjectDetail = lazy(() => import("./pages/ProjectDetail"));
+const ProjectCalendar = lazy(() => import("./pages/ProjectCalendar"));
+const Automation = lazy(() => import("./pages/Automation"));
+const RecurringInvoiceList = lazy(() => import("./pages/RecurringInvoiceList"));
+const Settings = lazy(() => import("./pages/Settings"));
+const ProjectPartnerPortal = lazy(() => import("./pages/ProjectPartnerPortal"));
+
 // Lazy-loaded Borneo Etam GIS & Portfolio Modules (Zero initial bundle impact)
 const CCTVCommandCenter = lazy(() => import("./pages/CCTVCommandCenter"));
+const CCTVNVRDashboard = lazy(() => import("./pages/CCTVNVRDashboard"));
 const PublicPortfolioMap = lazy(() => import("./pages/PublicPortfolioMap"));
 const PublicWarrantyView = lazy(() => import("./pages/PublicWarrantyView"));
 
 const queryClient = new QueryClient();
+
+// Tahap 4 — kanonikalisasi rute: alias lama dialihkan (redirect) ke rute
+// kanonik, bukan me-render komponen langsung. Rute berparameter butuh
+// komponen kecil karena <Navigate> tidak bisa membaca :id sendiri.
+// Catatan: di react-router v6, :id hanya cocok dengan segmen non-kosong,
+// jadi id praktis selalu ada; guard !id di bawah hanya pengaman — bila
+// id kosong, arahkan ke "/" (lebih aman daripada menampilkan NotFound
+// untuk URL publik yang mungkin dibagikan).
+const WarrantyRedirect = () => {
+  const { id } = useParams();
+  if (!id) return <Navigate to="/" replace />;
+  return <Navigate to={`/garansi/${id}`} replace />;
+};
+
+const PortalProjectRedirect = () => {
+  const { id } = useParams();
+  if (!id) return <Navigate to="/" replace />;
+  return <Navigate to={`/portal/proyek/${id}`} replace />;
+};
 
 const App = () => (
   <QueryClientProvider client={queryClient}>
@@ -77,21 +103,23 @@ const App = () => (
               <Route path="/login" element={<Login />} />
               <Route path="/portfolio" element={<PublicPortfolioMap />} />
               <Route path="/garansi/:id" element={<PublicWarrantyView />} />
-              <Route path="/warranty/:id" element={<PublicWarrantyView />} />
+              <Route path="/warranty/:id" element={<WarrantyRedirect />} />
               <Route path="/quote/public/:id" element={<PublicQuoteView />} />
               <Route path="/invoice/public/:id" element={<PublicInvoiceView />} />
               <Route path="/portal/:accessKey" element={<ClientPortal />} />
               <Route path="/portal/proyek/:id" element={<ProjectPartnerPortal />} />
-              <Route path="/portal/project/:id" element={<ProjectPartnerPortal />} />
+              <Route path="/portal/project/:id" element={<PortalProjectRedirect />} />
               
               <Route element={<ProtectedRoute />}>
                 <Route element={<SharedLayout />}>
                   <Route path="/dashboard" element={<Dashboard />} />
                   <Route path="/cctv-command" element={<CCTVCommandCenter />} />
-                  <Route path="/map" element={<CCTVCommandCenter />} />
+                  <Route path="/cctv-nvr" element={<CCTVNVRDashboard />} />
+                  <Route path="/nvr" element={<Navigate to="/cctv-nvr" replace />} />
+                  <Route path="/map" element={<Navigate to="/cctv-command" replace />} />
                   <Route path="/quotes" element={<QuoteListSimple />} />
                   <Route path="/quote/new" element={<QuoteGenerator />} />
-                  <Route path="/quotes/new" element={<QuoteGenerator />} />
+                  <Route path="/quotes/new" element={<Navigate to="/quote/new" replace />} />
                   <Route path="/quote/edit/:id" element={<QuoteGenerator />} />
                   <Route path="/quote/:id" element={<QuoteView />} />
                   <Route path="/profile" element={<Profile />} />
@@ -102,7 +130,7 @@ const App = () => (
                   <Route path="/invoices" element={<InvoiceList />} />
                   <Route path="/invoices/recurring" element={<RecurringInvoiceList />} />
                   <Route path="/invoice/new" element={<InvoiceGenerator />} />
-                  <Route path="/invoices/new" element={<InvoiceGenerator />} />
+                  <Route path="/invoices/new" element={<Navigate to="/invoice/new" replace />} />
                   <Route path="/invoice/edit/:id" element={<InvoiceGenerator />} />
                   <Route path="/invoice/:id" element={<InvoiceView />} />
                   <Route path="/expenses" element={<ExpenseList />} />

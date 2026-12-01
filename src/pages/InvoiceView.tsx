@@ -29,7 +29,7 @@ import {
     DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { formatCurrency, safeFormat, calculateSubtotal, calculateTotal, calculateItemTotal, getStatusVariant, cn, getCleanTerms } from '@/lib/utils';
+import { formatCurrency, safeFormat, calculateBillableSubtotal, calculateTotal, calculateItemTotal, getStatusVariant, cn, getCleanTerms } from '@/lib/utils';
 import { generatePdf } from '@/utils/pdfGenerator';
 import { DocumentItemsTable } from '@/components/DocumentItemsTable';
 import ProfitAnalysisCard from '@/components/ProfitAnalysisCard';
@@ -295,17 +295,6 @@ const InvoiceView = () => {
         }
     };
 
-    const subtotal = useMemo(() => calculateSubtotal(invoice?.invoice_items || []), [invoice]);
-    const discountAmount = useMemo(() => invoice?.discount_amount || 0, [invoice]);
-    const taxAmount = useMemo(() => invoice?.tax_amount || 0, [invoice]);
-    const total = useMemo(() => calculateTotal(subtotal, discountAmount, taxAmount), [subtotal, discountAmount, taxAmount]);
-    const settledPayments = useMemo(
-        () => payments.filter(p => p.status === 'Lunas').reduce((acc, p) => acc + p.amount, 0),
-        [payments]
-    );
-    const totalPaid = useMemo(() => settledPayments, [settledPayments]);
-    const balanceDue = useMemo(() => Math.max(0, total - totalPaid), [total, totalPaid]);
-
     const isPartnerService = useMemo(() => {
         if (!invoice) return false;
         const termsStr = invoice.terms || '';
@@ -313,16 +302,36 @@ const InvoiceView = () => {
         return false;
     }, [invoice]);
 
+    // K11: subtotal hanya dari item yang ditagihkan (tanpa unit bawaan toko).
+    const subtotal = useMemo(() => calculateBillableSubtotal(invoice?.invoice_items || [], isPartnerService), [invoice, isPartnerService]);
+    const discountAmount = useMemo(() => invoice?.discount_amount || 0, [invoice]);
+    const taxAmount = useMemo(() => invoice?.tax_amount || 0, [invoice]);
+    const total = useMemo(() => calculateTotal(subtotal, discountAmount, taxAmount), [subtotal, discountAmount, taxAmount]);
+    const settledPayments = useMemo(
+        () => payments.filter(p => p.status === 'Lunas').reduce((acc, p) => acc + p.amount, 0),
+        [payments]
+    );
+    // K10: DP ikut dihitung sebagai sudah dibayar — sama seperti rumus
+    // create-midtrans-transaction (settled + DP). Sebelumnya DP diabaikan
+    // sehingga balanceDue membengkak dan efek di bawah sempat membalik Lunas.
+    const downPaymentAmount = useMemo(() => Number(invoice?.down_payment_amount) || 0, [invoice]);
+    const totalPaid = useMemo(() => settledPayments + downPaymentAmount, [settledPayments, downPaymentAmount]);
+    const balanceDue = useMemo(() => Math.max(0, total - totalPaid), [total, totalPaid]);
+
     const cleanTerms = useMemo(() => getCleanTerms(invoice?.terms), [invoice?.terms]);
 
+    // K10: efek penulisan status otomatis DIPERSEMPIT — hanya PROMOSI ke Lunas
+    // (saat lunas penuh tapi status masih Terkirim, mis. setelah approve bukti
+    // transfer / webhook). Cabang DEMOSI (Lunas -> Terkirim) DIHAPUS: halaman
+    // view tidak boleh membatalkan status Lunas yang diputuskan eksplisit
+    // (faktur lunas karena DP penuh sempat dibalik ke Terkirim saat dibuka).
+    // Demote yang sah tetap ada di aksi eksplisit (hapus pembayaran).
     useEffect(() => {
         if (!invoice) return;
-        if (balanceDue <= 0 && invoice.status !== 'Lunas' && settledPayments > 0) {
+        if (balanceDue <= 0 && totalPaid > 0 && invoice.status === 'Terkirim') {
             supabase.from('invoices').update({ status: 'Lunas' }).eq('id', invoice.id).then(() => fetchInvoiceData());
-        } else if (balanceDue > 0 && invoice.status === 'Lunas') {
-            supabase.from('invoices').update({ status: 'Terkirim' }).eq('id', invoice.id).then(() => fetchInvoiceData());
         }
-    }, [balanceDue, invoice?.status, settledPayments]);
+    }, [balanceDue, invoice?.status, totalPaid]);
 
     if (loading) {
         return (
@@ -689,7 +698,73 @@ const InvoiceView = () => {
                     </div>
 
                     {payments.length > 0 ? (
-                        <div className="rounded-2xl border border-border/70 overflow-hidden">
+                      <>
+                        {/* S14, Tahap 3: kartu mobile riwayat pembayaran (block md:hidden). */}
+                        <div className="block md:hidden space-y-2.5">
+                            {payments.map(p => (
+                                <div key={p.id} className="rounded-2xl border border-border/70 p-3.5 space-y-2">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="text-xs font-semibold">
+                                            {safeFormat(p.payment_date, 'd MMMM yyyy')}
+                                        </span>
+                                        <Badge
+                                            variant="outline"
+                                            className={cn(
+                                                "text-[10px] font-bold px-2 py-0.5",
+                                                p.status === 'Lunas' ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30" : "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30"
+                                            )}
+                                        >
+                                            {p.status}
+                                        </Badge>
+                                    </div>
+                                    <p className="text-xs text-muted-foreground break-words">
+                                        {p.notes || '-'}
+                                    </p>
+                                    <div className="flex items-center justify-between pt-2 border-t border-border/40">
+                                        <span className="font-black text-sm text-foreground tabular-nums">
+                                            {formatCurrency(p.amount)}
+                                        </span>
+<DropdownMenu>
+                                                    <DropdownMenuTrigger asChild>
+                                                        <Button variant="ghost" size="icon" className="h-10 w-10 rounded-lg hover:bg-muted" aria-label="Aksi pembayaran">
+                                                            <MoreVertical className="h-4 w-4 text-muted-foreground" />
+                                                        </Button>
+                                                    </DropdownMenuTrigger>
+                                                    <DropdownMenuContent align="end" className="rounded-2xl p-1 w-44">
+                                                        <DropdownMenuLabel className="text-xs">Aksi Pembayaran</DropdownMenuLabel>
+                                                        {p.status === 'Pending' ? (
+                                                            <>
+                                                                <DropdownMenuItem onClick={() => handlePaymentStatusUpdate(p.id, 'Lunas')} className="text-xs font-bold text-emerald-600">
+                                                                    <Check className="mr-2 h-4 w-4" /> Konfirmasi Lunas
+                                                                </DropdownMenuItem>
+                                                                <DropdownMenuItem onClick={() => handlePaymentStatusUpdate(p.id, 'Ditolak')} className="text-xs font-bold text-rose-600">
+                                                                    <X className="mr-2 h-4 w-4" /> Tolak
+                                                                </DropdownMenuItem>
+                                                            </>
+                                                        ) : (
+                                                            <>
+                                                                <DropdownMenuItem onClick={() => { setSelectedPayment(p); setIsPaymentFormOpen(true); }} className="text-xs">
+                                                                    <Pencil className="mr-2 h-4 w-4" /> Edit Pembayaran
+                                                                </DropdownMenuItem>
+                                                                {p.proof_url && (
+                                                                    <DropdownMenuItem asChild className="text-xs">
+                                                                        <a href={p.proof_url} target="_blank" rel="noopener noreferrer">
+                                                                            <ExternalLink className="mr-2 h-4 w-4" /> Lihat Bukti
+                                                                        </a>
+                                                                    </DropdownMenuItem>
+                                                                )}
+                                                                <DropdownMenuItem className="text-rose-600 text-xs font-bold" onClick={() => setPaymentToDelete(p)}>
+                                                                    <Trash2 className="mr-2 h-4 w-4" /> Hapus
+                                                                </DropdownMenuItem>
+                                                            </>
+                                                        )}
+                                                    </DropdownMenuContent>
+                                                </DropdownMenu>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                        <div className="hidden md:block rounded-2xl border border-border/70 overflow-hidden">
                             <Table>
                                 <TableHeader className="bg-muted/30">
                                     <TableRow>
@@ -726,7 +801,7 @@ const InvoiceView = () => {
                                             <TableCell className="text-center">
                                                 <DropdownMenu>
                                                     <DropdownMenuTrigger asChild>
-                                                        <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg hover:bg-muted">
+                                                        <Button variant="ghost" size="icon" className="h-10 w-10 rounded-lg hover:bg-muted" aria-label="Aksi pembayaran">
                                                             <MoreVertical className="h-4 w-4 text-muted-foreground" />
                                                         </Button>
                                                     </DropdownMenuTrigger>
@@ -766,6 +841,7 @@ const InvoiceView = () => {
                                 </TableBody>
                             </Table>
                         </div>
+                      </>
                     ) : (
                         <div className="rounded-2xl border border-dashed border-border/70 p-6 text-center text-xs text-muted-foreground">
                             Belum ada riwayat pembayaran yang tercatat untuk faktur ini.

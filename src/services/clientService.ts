@@ -1,3 +1,15 @@
+/**
+ * @deprecated — DEAD CODE, JANGAN DIKEMBANGKAN (Tahap 2, S7).
+ *
+ * File ini TIDAK dipakai aplikasi: grep 2026-12-02 di seluruh `src/` +
+ * `App.tsx` menemukan NOL importir di kode produksi — satu-satunya
+ * importir adalah `src/services/__tests__/clientService.test.ts`
+ * (test unit). Halaman-halaman melakukan query Supabase langsung
+ * (mis. `ClientList.tsx`).
+ * Sengaja TIDAK dihapus: test di atas masih mengimpornya, dan isinya
+ * adalah referensi logika CRUD klien. Bila halaman dipindah ke service
+ * layer, file inilah yang harus dihidupkan kembali.
+ */
 import { supabase } from '@/integrations/supabase/client';
 
 export interface Client {
