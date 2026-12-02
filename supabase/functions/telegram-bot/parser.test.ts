@@ -136,6 +136,41 @@ Deno.test('parseCustomItemsFromText parses quantity and unit on jual-only lines'
   assertEquals(items[2].quantity, 1);
 });
 
+Deno.test('parseCustomItemsFromText parses plain item lines without modal/jual', () => {
+  const raw = [
+    'Buat kan penawaran untuk',
+    'TK Negri 01 Tenggarong jln Tiung Tenggarong',
+    'Item nya',
+    'Kamera wifi + instalasi 5 unit 950.000',
+    'Kabel LAN 150rb 2 roll',
+    'Kabel HDMI 2.5jt',
+  ].join('\n');
+
+  const items = parseCustomItemsFromText(raw);
+  assertEquals(items.length, 3);
+  assertEquals(items[0].description, 'Kamera wifi + instalasi');
+  assertEquals(items[0].unit_price, 950000);
+  assertEquals(items[0].quantity, 5);
+  assertEquals(items[0].unit, 'unit');
+  assertEquals(items[1].description, 'Kabel LAN');
+  assertEquals(items[1].unit_price, 150000);
+  assertEquals(items[1].quantity, 2);
+  assertEquals(items[1].unit, 'roll');
+  assertEquals(items[2].description, 'Kabel HDMI');
+  assertEquals(items[2].unit_price, 2500000);
+  assertEquals(items[2].quantity, 1);
+});
+
+Deno.test('parseCustomItemsFromText ignores address lines and tiny amounts', () => {
+  const raw = [
+    'TK Negri 01 Tenggarong jln Tiung Tenggarong',
+    'Jl. Sudirman No. 1.500',
+    'Klem kabel 500',
+    'Kamera wifi 5 unit',
+  ].join('\n');
+  assertEquals(parseCustomItemsFromText(raw).length, 0);
+});
+
 Deno.test('reconcileCustomItems fixes AI quantity mistake using deterministic parsed items', () => {
   const raw = [
     'Komputer kasir fullest jual 8.500.000 2 unit',

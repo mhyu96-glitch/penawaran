@@ -289,6 +289,56 @@ export function parseCustomItemsDetailed(text: string): ParsedCustomItem[] {
         }),
         explicitQty: parsedJual.explicitQty,
       });
+      continue;
+    }
+
+    // Fallback: baris item polos tanpa kata "modal"/"jual", mis.
+    // "Kamera wifi + instalasi 5 unit 950.000" atau "Kabel HDMI 2.5jt".
+    // Harga harus berformat jelas (ribuan bertitik atau bersufiks rb/jt/k)
+    // dan >= Rp1.000, supaya nomor rumah / nomor jalan tidak kebaca
+    // sebagai item. Baris yang mirip alamat (jln/jl./no./rt/rw) dilewati.
+    // Dua urutan didukung: "deskripsi qty unit harga" dan
+    // "deskripsi harga qty unit".
+    const priceEnd = line.match(/^(.*?)\s+((?:\d{1,3}(?:[.,]\d{3})+)|(?:[\d.,]+\s*(?:rb|ribu|k|jt|juta)))\s*$/i);
+    let plainDesc = '';
+    let plainQty = 1;
+    let plainUnit = 'Unit';
+    let plainPriceStr = '';
+    let plainExplicitQty = false;
+    if (priceEnd) {
+      plainDesc = priceEnd[1].trim();
+      plainPriceStr = priceEnd[2];
+      const qtyMatch = plainDesc.match(/^(.*?)\s+(\d+)\s*(unit|pcs|titik|roll|meter|set|paket|buah|lot)\s*$/i);
+      if (qtyMatch) {
+        plainDesc = qtyMatch[1].trim();
+        plainQty = parseInt(qtyMatch[2], 10);
+        plainUnit = qtyMatch[3];
+        plainExplicitQty = true;
+      }
+    } else {
+      const priceMid = line.match(/^(.*?)\s+((?:\d{1,3}(?:[.,]\d{3})+)|(?:[\d.,]+\s*(?:rb|ribu|k|jt|juta)))\s+(\d+)\s*(unit|pcs|titik|roll|meter|set|paket|buah|lot)\s*$/i);
+      if (priceMid) {
+        plainDesc = priceMid[1].trim();
+        plainPriceStr = priceMid[2];
+        plainQty = parseInt(priceMid[3], 10);
+        plainUnit = priceMid[4];
+        plainExplicitQty = true;
+      }
+    }
+    if (plainPriceStr) {
+      const unitPrice = parseIndoPrice(plainPriceStr);
+      const looksLikeAddress = /\b(?:jln|jalan|gang|rt|rw)\b|(?:jl\.|kel\.|kec\.|no\.)/i.test(plainDesc);
+      if (plainDesc && !looksLikeAddress && unitPrice >= 1000 && plainQty > 0) {
+        items.push({
+          description: plainDesc,
+          cost_price: 0,
+          unit_price: unitPrice,
+          quantity: plainQty,
+          unit: plainUnit,
+          category: classifyItem({ description: plainDesc, quantity: plainQty, unit: plainUnit, unit_price: unitPrice }),
+          explicitQty: plainExplicitQty,
+        });
+      }
     }
   }
 
