@@ -20,6 +20,7 @@ import {
   extractAddressFallback,
   isDealMessage,
   isExplicitNewQuoteOrInvoice,
+  isTermsUpdateMessage,
   parseCustomItemsDetailed,
   reconcileCustomItems,
   shouldHandleAsAddressUpdate,
@@ -762,7 +763,7 @@ PANDUAN INTENT & ALUR KERJA:
      - terms: teks syarat & ketentuan BARU bila Mas Wahyu mengirim atau mengubah syarat & ketentuan dokumen (contoh: "Seluruh unit kamera, NVR/DVR & Harddisk WD Purple bergaransi resmi 12 Bulan. Pembayaran DP 50% saat jadwal disepakati, pelunasan 50% setelah uji coba selesai."). Isi dengan teks lengkap syarat barunya apa adanya, bukan ringkasan. Bila pesan hanya berisi syarat baru tanpa menyebut nama klien, target_text diisi dari KONTEKS KLIEN AKTIF.
      - delete_items: keyword item yang mau dihapus (contoh: ["kabel"]).
      - client_address, client_phone, discount_amount, down_payment_amount.
-4. deal_project: Mas Wahyu menyatakan penawaran atau proyek DEAL / disepakati (misal: "deal ya", "penawaran ini deal", "proyek pak yusuf deal", "pak yusuf deal ya bro", "penawaran pak yusuf sudah deal", "deal pak yusuf", "proyeknya jadi deal"). target_text = nama klien (misal: "Pak Yusuf").
+4. deal_project: Mas Wahyu menyatakan penawaran atau proyek DEAL / disepakati (misal: "deal ya", "penawaran ini deal", "proyek pak yusuf deal", "pak yusuf deal ya bro", "penawaran pak yusuf sudah deal", "deal pak yusuf", "proyeknya jadi deal"). target_text = nama klien (misal: "Pak Yusuf"). PENTING: teks syarat & ketentuan / garansi / pembayaran BUKAN deal — misalnya "Pembayaran DP 50% saat jadwal disepakati, pelunasan 50% setelah uji coba selesai" adalah edit_document (isi field terms dengan teks lengkapnya), meskipun mengandung kata "disepakati". Hanya klasifikasikan deal_project bila Mas Wahyu eksplisit menulis kata "deal" atau menyatakan proyeknya deal sebagai keputusan (misal: "deal ya", "proyek pak yusuf deal").
 5. add_project: Mas Wahyu ingin buat / tambah proyek baru (misal: "buat proyek Pak Yusuf jl pramuka 4 titik", "tambah proyek toko berkah antasari", "bikin proyek pak dimas baru", "masukkan proyek pak yusril").
    - Ekstrak: client_name (nama klien), client_address (alamat lokasi), client_phone, progress_percent (default 20 jika baru), notes.
 6. update_progress / edit_project: Mas Wahyu update kemajuan progres atau edit detail proyek instalasi (misal: "progres pak yusuf 80%", "update progres jadi 90%", "progres 50%", "edit alamat proyek pak budi jadi jl pramuka", "sn nvr pak yusuf NVR-9988", "catatan proyek pak yusuf pipa sudah rapi").
@@ -1069,7 +1070,7 @@ async function ensureProjectAndLinks(
 
   // 4. Cari & Hubungkan Faktur (Invoices)
   let invoiceQuery = db.from('invoices')
-    .select('id, invoice_number, discount_amount, tax_amount, invoice_items(quantity, unit_price)')
+    .select('id, invoice_number, discount_amount, tax_amount, invoice_items(quantity, unit_price, cost_price)')
     .eq('user_id', OWNER_ID);
 
   if (explicitInvoiceId) {
@@ -1110,6 +1111,11 @@ async function ensureProjectAndLinks(
       const items = inv.invoice_items || [];
       const subtotal = items.reduce((s: number, i: any) => s + (Number(i.quantity) || 0) * (Number(i.unit_price) || 0), 0);
       totalRevenue += Math.max(0, subtotal - (Number(inv.discount_amount) || 0));
+      // HPP faktur hanya dihitung bila tidak ada penawaran tertaut (item
+      // faktur menduplikasi item penawaran) — sama seperti healAllProjects.
+      if (!matchingQuotes || matchingQuotes.length === 0) {
+        totalHpp += items.reduce((s: number, i: any) => s + (Number(i.quantity) || 0) * (Number(i.cost_price) || 0), 0);
+      }
     }
   }
 
@@ -2460,6 +2466,23 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
     }
   }
 
+  // Post-Gemini guard (ronde 2): Gemini bisa salah mengklasifikasikan teks
+  // syarat & ketentuan sebagai deal_project karena kata "disepakati" di dalam
+  // teks syarat (mis. "Pembayaran DP 50% saat jadwal disepakati"). Alihkan
+  // ke edit_document dengan terms = teks pesan lengkap, target dari konteks
+  // chat aktif. Pesan deal asli ("deal ya", "proyek pak yusuf deal")
+  // tidak kena guard ini karena mengandung kata "deal" yang eksplisit.
+  if (r.intent === 'deal_project' && isTermsUpdateMessage(text)) {
+    r.intent = 'edit_document';
+    r.terms = text.trim();
+    r.target_doc_type = r.target_doc_type || 'auto';
+    const genericTarget = !r.target_text || /^(terakhir|last|terbaru|kemarin|ini|itu|nya|klien|pelanggan|proyek|projek)$/i.test((r.target_text || '').trim());
+    if (genericTarget && chatContext?.client_name) {
+      r.target_text = chatContext.client_name;
+      if (!r.client_name) r.client_name = chatContext.client_name;
+    }
+  }
+
   switch (r.intent) {
     // ---------------------------------------------------- BUAT FAKTUR LANGSUNG (CREATE INVOICE)
     case 'create_invoice': {
@@ -3017,8 +3040,10 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
         `• Klien / Proyek : <b>${esc(clientName)}</b>\n` +
         `• Lokasi         : <i>${esc(clientAddress)}</i>\n` +
         (tot > 0 ? `• Nilai Proyek   : <b>${rp(tot)}</b>\n` : '') +
+        // Laba hanya tampil bila HPP > 0 dan laba < nilai proyek; laba tidak
+        // boleh tampil = nilai proyek dalam kondisi apa pun.
         (costVal > 0
-          ? (profitVal > 0 ? `• Estimasi Laba  : <b>${rp(profitVal)}</b>\n` : '')
+          ? (profitVal > 0 && profitVal < tot ? `• Estimasi Laba  : <b>${rp(profitVal)}</b>\n` : '')
           : `• Estimasi Laba  : <i>belum bisa dihitung — harga modal item belum diisi</i>\n`) +
         `• Status Pengerjaan : <b>📅 Antrean Lapangan (Progres 25%)</b>\n` +
         `  <code>[██░░░░░░░░] 25%</code>\n` +

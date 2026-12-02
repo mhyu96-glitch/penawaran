@@ -33,6 +33,23 @@ export function isExplicitNewQuoteOrInvoice(raw: string): boolean {
 }
 
 /**
+ * Terms-topic detector shared by the deal guards: a message about terms &
+ * conditions (syarat, ketentuan, garansi, pembayaran, pelunasan, DP, cicilan)
+ * that does NOT explicitly say "deal" is a terms update, never a deal
+ * confirmation — even if it contains a word like "disepakati" (e.g.
+ * "Pembayaran DP 50% saat jadwal disepakati"). Used both by the fast-path
+ * isDealMessage() and by the post-Gemini guard in index.ts, so a terms text
+ * misclassified by Gemini as deal_project is redirected to edit_document.
+ */
+export function isTermsUpdateMessage(raw: string): boolean {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return false;
+  const talksTerms = /\b(?:syarat|ketentuan|garansi|pembayaran|pelunasan|cicilan|dp)\b/i.test(trimmed);
+  const saysDeal = /\bdeal\b/i.test(trimmed);
+  return talksTerms && !saysDeal;
+}
+
+/**
  * Deal guard: a message about terms & conditions (syarat, ketentuan, garansi,
  * pembayaran, pelunasan, DP, cicilan) is NOT a deal confirmation unless the
  * user explicitly says "deal". Without this guard, a word like "disepakati"
@@ -44,9 +61,7 @@ export function isExplicitNewQuoteOrInvoice(raw: string): boolean {
 export function isDealMessage(raw: string): boolean {
   const trimmed = (raw || '').trim();
   if (!trimmed) return false;
-  const talksTerms = /\b(?:syarat|ketentuan|garansi|pembayaran|pelunasan|cicilan|dp)\b/i.test(trimmed);
-  const saysDeal = /\bdeal\b/i.test(trimmed);
-  if (talksTerms && !saysDeal) return false;
+  if (isTermsUpdateMessage(trimmed)) return false;
   return /(?:^|\s)(?:deal|sepakat|disepakati|setuju|diterima|di\s*terima|deal\s*ya|jadi\s*pasang|acc)(?:$|\s|[!?.,])/i.test(trimmed) ||
     /(?:penawaran|quote)\s*(?:sudah\s*)?(?:di\s*)?terima/i.test(trimmed);
 }

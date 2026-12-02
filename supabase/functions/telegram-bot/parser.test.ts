@@ -3,6 +3,7 @@ import {
   extractAddressFallback,
   isDealMessage,
   isExplicitNewQuoteOrInvoice,
+  isTermsUpdateMessage,
   parseCustomItemsDetailed,
   parseCustomItemsFromText,
   reconcileCustomItems,
@@ -58,6 +59,26 @@ Deno.test('isDealMessage still triggers the deal flow on genuine confirmations',
   // Kata "deal" yang eksplisit mengalahkan guard topik syarat.
   assertEquals(isDealMessage('deal ya, syarat garansi 12 bulan'), true);
   assertEquals(isDealMessage(''), false);
+});
+
+Deno.test('isTermsUpdateMessage drives the post-Gemini deal redirect', () => {
+  // Teks syarat mirna yang Gemini salah klasifikasi sebagai deal_project:
+  // guard pasca-Gemini harus mengalihkannya ke edit_document (terms terisi).
+  assertEquals(
+    isTermsUpdateMessage(
+      'Seluruh unit kamera, NVR/DVR & Harddisk WD Purple bergaransi resmi 12 Bulan. 2. Pembayaran DP 50% saat jadwal disepakati, pelunasan 50% setelah uji coba selesai. buat seperti ini'
+    ),
+    true
+  );
+  // "DP 50% saat jadwal disepakati" saja -> bukan deal.
+  assertEquals(isTermsUpdateMessage('DP 50% saat jadwal disepakati'), true);
+  assertEquals(isTermsUpdateMessage('ubah syarat pembayaran jadi DP 50%'), true);
+  // Konfirmasi deal asli -> tetap deal_project, tidak dialihkan.
+  assertEquals(isTermsUpdateMessage('deal ya bro'), false);
+  assertEquals(isTermsUpdateMessage('proyek pak yusuf deal'), false);
+  // Kata "deal" eksplisit mengalahkan topik syarat.
+  assertEquals(isTermsUpdateMessage('deal ya, syarat garansi 12 bulan'), false);
+  assertEquals(isTermsUpdateMessage(''), false);
 });
 
 Deno.test('shouldHandleAsAddressUpdate blocks quote/invoice creation with Google Maps links', () => {
