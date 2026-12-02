@@ -8,6 +8,29 @@
     <link rel="apple-touch-icon" href="/placeholder.svg" />
     <title>QuoteApp</title>
     <script>
+      // DIAGNOSTIK SEMENTARA (hapus setelah blank page teratasi): tampilkan
+      // error startup sebagai teks di layar, karena konsol browser tidak
+      // bisa dibaca dari sini.
+      window.addEventListener('error', function(e) {
+        try {
+          var d = document.createElement('div');
+          d.id = 'startup-error';
+          d.style.cssText = 'position:fixed;inset:0;background:#fff;color:#b00;padding:20px;font:13px/1.5 monospace;z-index:99999;white-space:pre-wrap;overflow:auto';
+          var stack = (e.error && e.error.stack) ? '\n' + String(e.error.stack).slice(0, 2000) : '';
+          d.textContent = 'STARTUP ERROR: ' + e.message + '\n' + (e.filename || '') + ':' + (e.lineno || '') + ':' + (e.colno || '') + stack;
+          document.body.appendChild(d);
+        } catch (err) {}
+      }, true);
+      window.addEventListener('unhandledrejection', function(e) {
+        try {
+          var d = document.createElement('div');
+          d.id = 'startup-error';
+          d.style.cssText = 'position:fixed;inset:0;background:#fff;color:#b00;padding:20px;font:13px/1.5 monospace;z-index:99999;white-space:pre-wrap;overflow:auto';
+          var r = e.reason;
+          d.textContent = 'UNHANDLED REJECTION: ' + (r && r.message ? r.message : String(r)) + ((r && r.stack) ? '\n' + String(r.stack).slice(0, 2000) : '');
+          document.body.appendChild(d);
+        } catch (err) {}
+      });
       // Unregister Service Worker & bersihkan CacheStorage (dipertahankan).
       //
       // CATATAN (K7, Tahap 1): blok "auth shield" lama yang menghapus token
