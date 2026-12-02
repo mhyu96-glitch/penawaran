@@ -122,8 +122,8 @@ const DashboardGlass = () => {
 
       if (!quoteRes.error) setQuotes(((quoteRes.data || []) as any[]).map((q) => ({ ...q, clients: firstJoin(q.clients) })) as Quote[]);
       if (!invoiceRes.error) setInvoices(invoiceRes.data as Invoice[]);
-      if (!expenseRes.error) setExpenses(expenseRes.data as Expense[]);
-      if (!paymentRes.error) setPayments(((paymentRes.data || []) as any[]).map((p) => ({ ...p, invoices: firstJoin(p.invoices) })) as Payment[]);
+      if (!expenseRes.error) setExpenses(((expenseRes.data || []) as any[]).map((e) => ({ ...e, amount: Number(e.amount || 0) })) as Expense[]);
+      if (!paymentRes.error) setPayments(((paymentRes.data || []) as any[]).map((p) => ({ ...p, amount: Number(p.amount || 0), invoices: firstJoin(p.invoices) })) as Payment[]);
       if (profileRes.data) setRevenueGoal(profileRes.data.monthly_revenue_goal || 0);
       
       if (stockRes.data) {

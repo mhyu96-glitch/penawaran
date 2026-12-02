@@ -178,7 +178,7 @@ const ProjectList = () => {
         expensesRes.data.forEach((expense) => {
           const current = ensureStats(expense.project_id);
           if (!current) return;
-          current.expenses += expense.amount || 0;
+          current.expenses += Number(expense.amount) || 0;
         });
       }
 

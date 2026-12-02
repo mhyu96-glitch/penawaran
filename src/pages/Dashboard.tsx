@@ -194,7 +194,7 @@ const Dashboard = () => {
 
     if (quoteRes.error) console.error('Error fetching quotes:', quoteRes.error); else setQuotes(((quoteRes.data || []) as any[]).map((q) => ({ ...q, clients: firstJoin(q.clients) })) as Quote[]);
     if (invoiceRes.error) console.error('Error fetching invoices:', invoiceRes.error); else setInvoices((invoiceRes.data || []) as Invoice[]);
-    if (expenseRes.error) console.error('Error fetching expenses:', expenseRes.error); else setExpenses((expenseRes.data || []) as Expense[]);
+    if (expenseRes.error) console.error('Error fetching expenses:', expenseRes.error); else setExpenses(((expenseRes.data || []) as any[]).map((e) => ({ ...e, amount: Number(e.amount || 0) })) as Expense[]);
     if (paymentRes.error) console.error('Error fetching payments:', paymentRes.error); else setPayments(((paymentRes.data || []).map((p: any) => ({ ...p, amount: Number(p.amount || 0) }))) as Payment[]);
     if (activityRes.data) setRecentActivities((activityRes.data || []) as Notification[]);
     if (profileRes.data) setRevenueGoal(profileRes.data.monthly_revenue_goal || 0);
