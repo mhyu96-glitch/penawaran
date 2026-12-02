@@ -1,6 +1,7 @@
 import {
   cleanAddressRemainder,
   extractAddressFallback,
+  isDealMessage,
   isExplicitNewQuoteOrInvoice,
   parseCustomItemsDetailed,
   parseCustomItemsFromText,
@@ -32,6 +33,31 @@ Deno.test('isExplicitNewQuoteOrInvoice matches polite and spaced Indonesian quot
   assertEquals(isExplicitNewQuoteOrInvoice('buat faktur dp 50%'), true);
   assertEquals(isExplicitNewQuoteOrInvoice('Buat pdf'), false);
   assertEquals(isExplicitNewQuoteOrInvoice('alamatnya https://maps.app.goo.gl/Cx6bfSGvD4FwXEPZA?g_st=ac'), false);
+});
+
+Deno.test('isDealMessage does not treat terms & conditions text as a deal', () => {
+  // Teks syarat yang dikirim sebagai jawaban atas pertanyaan bot — kata
+  // "disepakati" di dalamnya dulu memicu alur deal secara salah.
+  assertEquals(
+    isDealMessage(
+      'Seluruh unit kamera, NVR/DVR & Harddisk WD Purple bergaransi resmi 12 Bulan. 2. Pembayaran DP 50% saat jadwal disepakati, pelunasan 50% setelah uji coba selesai. buat seperti ini'
+    ),
+    false
+  );
+  assertEquals(isDealMessage('DP 50% saat jadwal disepakati'), false);
+  assertEquals(isDealMessage('garansi resmi 12 bulan semua unit'), false);
+  assertEquals(isDealMessage('ubah syarat pembayaran jadi DP 50%'), false);
+});
+
+Deno.test('isDealMessage still triggers the deal flow on genuine confirmations', () => {
+  assertEquals(isDealMessage('deal ya bro'), true);
+  assertEquals(isDealMessage('proyek pak yusuf deal'), true);
+  assertEquals(isDealMessage('deal pak yusuf'), true);
+  assertEquals(isDealMessage('klien sepakat pasang'), true);
+  assertEquals(isDealMessage('penawaran pak yusuf sudah diterima'), true);
+  // Kata "deal" yang eksplisit mengalahkan guard topik syarat.
+  assertEquals(isDealMessage('deal ya, syarat garansi 12 bulan'), true);
+  assertEquals(isDealMessage(''), false);
 });
 
 Deno.test('shouldHandleAsAddressUpdate blocks quote/invoice creation with Google Maps links', () => {

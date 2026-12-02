@@ -18,6 +18,7 @@ import {
   MAPS_URL_REGEX,
   cleanAddressRemainder,
   extractAddressFallback,
+  isDealMessage,
   isExplicitNewQuoteOrInvoice,
   parseCustomItemsDetailed,
   reconcileCustomItems,
@@ -673,6 +674,7 @@ const SCHEMA = {
     progress: { type: 'INTEGER', nullable: true },
     progress_percent: { type: 'INTEGER', nullable: true },
     notes: { type: 'STRING', nullable: true },
+    terms: { type: 'STRING', nullable: true },
     dvr_sn: { type: 'STRING', nullable: true },
     installed_at: { type: 'STRING', nullable: true },
     sn_nvr: { type: 'STRING', nullable: true },
@@ -711,7 +713,7 @@ async function askGemini(text: string, packages: any[], pending: any | null, aud
     : '';
 
   const contextInfo = chatContext?.client_name
-    ? `\nKONTEKS KLIEN AKTIF DI PERCAKAPAN: "${chatContext.client_name}".\nJika pesan Mas Wahyu mengirim perintah ringkas tanpa menyebut nama klien (contoh: "buat lunas", "cetak garansi", "garansi digital", "cetak faktur", "minta kwitansi", "share lokasi", "surat jalan", "bast"), target_text WAJIB diisi dengan nama klien aktif ini ("${chatContext.client_name}")!\n`
+    ? `\nKONTEKS KLIEN AKTIF DI PERCAKAPAN: "${chatContext.client_name}".\nJika pesan Mas Wahyu mengirim perintah ringkas tanpa menyebut nama klien (contoh: "buat lunas", "cetak garansi", "garansi digital", "cetak faktur", "minta kwitansi", "share lokasi", "surat jalan", "bast", "ubah syarat"), target_text WAJIB diisi dengan nama klien aktif ini ("${chatContext.client_name}")!\n`
     : '';
 
   const system = `Kamu adalah asisten AI operasional & partner bisnis terpercaya untuk Mas Wahyu (Owner Borneo Etam CCTV & Komputer Kasir) di Samarinda, Kalimantan Timur.
@@ -749,7 +751,7 @@ PANDUAN INTENT & ALUR KERJA:
    - Jika Mas Wahyu menyebutkan daftar item custom/khusus, WAJIB ekstrak ke array "extra_items" lengkap dengan description, quantity, unit_price, cost_price, dan category.
    - PENTING ALAMAT: Jika ada alamat yang disebutkan, WAJIB isi client_address.
    - Ekstrak: client_name, client_phone, client_address, package_id, extra_items, down_payment_amount, discount_amount, sn_nvr, sn_hdd, doc_category ('partner_service' jika ditujukan ke Toko/Subkon).
-3. edit_document: Mas Wahyu ingin MENGEDIT penawaran, faktur, item, atau memasukkan/mengubah Serial Number (SN) hardware yang SUDAH TERSIMPAN di sistem (misal: "faktur pak yusuf kita mau edit nvr nya untuk masukkan sn nya SN: NVR-HL-8899", "edit penawaran pak suhabuddin tambah kabel 1 roll 300rb", "update SN NVR faktur pak yusuf NVR-9988 SN HDD WD-1234", "edit harga jasa di faktur pak yusuf jadi 500rb", "ubah alamat penawaran pak suhabuddin jadi Jl. Juanda", "edit nvr pak yusuf masukkan SN 123456").
+3. edit_document: Mas Wahyu ingin MENGEDIT penawaran, faktur, item, mengubah syarat & ketentuan dokumen, atau memasukkan/mengubah Serial Number (SN) hardware yang SUDAH TERSIMPAN di sistem (misal: "faktur pak yusuf kita mau edit nvr nya untuk masukkan sn nya SN: NVR-HL-8899", "edit penawaran pak suhabuddin tambah kabel 1 roll 300rb", "update SN NVR faktur pak yusuf NVR-9988 SN HDD WD-1234", "edit harga jasa di faktur pak yusuf jadi 500rb", "ubah alamat penawaran pak suhabuddin jadi Jl. Juanda", "edit nvr pak yusuf masukkan SN 123456").
    - Ekstrak:
      - target_text: nama klien / nomor dokumen (contoh: "pak yusuf", "suhabuddin").
      - target_doc_type: 'invoice' (jika faktur), 'quote' (jika penawaran), atau 'auto'.
@@ -757,6 +759,7 @@ PANDUAN INTENT & ALUR KERJA:
      - sn_hdd: nomor seri HDD jika ada.
      - item_adjustments: item yang mau diubah harga / qty (contoh: item_keyword: "jasa", unit_price: 500000).
      - extra_items: item baru yang mau ditambahkan.
+     - terms: teks syarat & ketentuan BARU bila Mas Wahyu mengirim atau mengubah syarat & ketentuan dokumen (contoh: "Seluruh unit kamera, NVR/DVR & Harddisk WD Purple bergaransi resmi 12 Bulan. Pembayaran DP 50% saat jadwal disepakati, pelunasan 50% setelah uji coba selesai."). Isi dengan teks lengkap syarat barunya apa adanya, bukan ringkasan. Bila pesan hanya berisi syarat baru tanpa menyebut nama klien, target_text diisi dari KONTEKS KLIEN AKTIF.
      - delete_items: keyword item yang mau dihapus (contoh: ["kabel"]).
      - client_address, client_phone, discount_amount, down_payment_amount.
 4. deal_project: Mas Wahyu menyatakan penawaran atau proyek DEAL / disepakati (misal: "deal ya", "penawaran ini deal", "proyek pak yusuf deal", "pak yusuf deal ya bro", "penawaran pak yusuf sudah deal", "deal pak yusuf", "proyeknya jadi deal"). target_text = nama klien (misal: "Pak Yusuf").
@@ -1564,7 +1567,9 @@ function quoteSummary(p: any): string {
     (discount > 0 ? `Subtotal: ${rp(sub)}\nDiskon Khusus: -${rp(discount)}\n` : '') +
     `Total Penawaran : <b>${rp(total)}</b>\n` +
     `Total Modal (HPP) : <b>${rp(totalModal)}</b>\n` +
-    `💰 <b>Estimasi Laba Bersih : ${rp(laba)}</b> (Margin: <b>${margin}%</b>)\n` +
+    (totalModal > 0
+      ? `💰 <b>Estimasi Laba Bersih : ${rp(laba)}</b> (Margin: <b>${margin}%</b>)\n`
+      : `💰 Estimasi Laba Bersih : <i>belum bisa dihitung — harga modal item belum diisi</i>\n`) +
     `───────────────────────\n`;
 
   if (p.proactive_note) {
@@ -1954,8 +1959,7 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
 
   // FAST-PATH DETERMINISTIK: Tangani perintah rutin secara instan tanpa limit AI
   const isCreateIntent = /buat|buatkan|bikin|terbitkan|modal|jual|unit|pcs|\d+\s*(?:rb|k|jt)/i.test(trimmed);
-  const isDeal = /(?:^|\s)(?:deal|sepakat|disepakati|setuju|diterima|di\s*terima|deal\s*ya|jadi\s*pasang|acc)(?:$|\s|[!?.,])/i.test(trimmed) ||
-                 /(?:penawaran|quote)\s*(?:sudah\s*)?(?:di\s*)?terima/i.test(trimmed);
+  const isDeal = isDealMessage(trimmed);
   const isDeleteProject = /^(?:bro\s+)?(?:hapus|delete|batalkan|buang)\s+(?:proje(?:ct|ck|k|c)|proyek|pekerjaan)\s*(.*)$/i.exec(trimmed);
   const isDeleteDoc = /^(?:bro\s+)?(?:hapus|delete|batalkan|buang)\s+(?:faktur|invoice|penawaran|quote)\s*(.*)$/i.exec(trimmed);
   const progressMatch = trimmed.match(/(?:progr?es(?:s)?|kemajuan|tahap)\s*(?:jadi|udah|sudah)?\s*(\d{1,3})\s*%/i) ||
@@ -2451,7 +2455,7 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
   // Fallback target_text to active conversation context if empty or generic "terakhir"
   const isGenericPrompt = !r.target_text || /^(terakhir|last|terbaru|kemarin|ini|itu|nya|klien|pelanggan|proyek|projek)$/i.test((r.target_text || '').trim());
   if (isGenericPrompt && !r.client_name && chatContext?.client_name) {
-    if (['record_payment', 'get_pdf', 'get_receipt', 'get_surat_jalan', 'get_bast', 'get_warranty', 'share_location', 'deal_project', 'update_progress', 'edit_project', 'delete_project', 'delete_document'].includes(r.intent)) {
+    if (['record_payment', 'get_pdf', 'get_receipt', 'get_surat_jalan', 'get_bast', 'get_warranty', 'share_location', 'deal_project', 'update_progress', 'edit_project', 'edit_document', 'delete_project', 'delete_document'].includes(r.intent)) {
       r.target_text = chatContext.client_name;
     }
   }
@@ -2611,11 +2615,13 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
 
       const snNvr = r.sn_nvr ? String(r.sn_nvr).trim() : null;
       const snHdd = r.sn_hdd ? String(r.sn_hdd).trim() : null;
+      const newTerms = r.terms ? String(r.terms).trim() : null;
+      const hasTermsEdit = Boolean(newTerms);
       const hasItemEdits = (r.item_adjustments?.length || 0) > 0 || (r.extra_items?.length || 0) > 0 || (r.delete_items?.length || 0) > 0;
       const hasHeaderEdits = Boolean(r.client_address || r.client_phone || r.discount_amount != null || r.down_payment_amount != null);
 
       // Jika user minta masukkan SN tapi belum menyebutkan nomor SN-nya
-      if (!snNvr && !snHdd && !hasItemEdits && !hasHeaderEdits) {
+      if (!snNvr && !snHdd && !hasItemEdits && !hasHeaderEdits && !hasTermsEdit) {
         const nvrItem = currentItems.find((i: any) => /nvr|dvr|perekam/i.test(i.description));
         return send(
           chat_id,
@@ -2771,6 +2777,11 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
         docHeaderUpdates.down_payment_amount = r.down_payment_amount;
         doc.down_payment_amount = r.down_payment_amount;
         changesMade.push(`• DP diubah: ${rp(r.down_payment_amount)}`);
+      }
+      if (newTerms) {
+        docHeaderUpdates.terms = newTerms;
+        doc.terms = newTerms;
+        changesMade.push(`• Syarat & ketentuan diperbarui:\n${esc(newTerms)}`);
       }
 
       if (Object.keys(docHeaderUpdates).length > 0) {
@@ -2929,6 +2940,7 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
       const projectId = syncResult?.projectId || inst?.project_id || null;
       const tot = syncResult?.revenue || (quote ? (quote.quote_items ?? []).reduce((s: number, i: any) => s + Number(i.quantity) * Number(i.unit_price), 0) - Number(quote.discount_amount || 0) : 0);
       const profitVal = syncResult?.profit || 0;
+      const costVal = syncResult?.cost || 0;
 
       // Geocode & Masukkan ke Peta Command Center (cctv_installations)
       if (!inst) {
@@ -3005,7 +3017,9 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
         `• Klien / Proyek : <b>${esc(clientName)}</b>\n` +
         `• Lokasi         : <i>${esc(clientAddress)}</i>\n` +
         (tot > 0 ? `• Nilai Proyek   : <b>${rp(tot)}</b>\n` : '') +
-        (profitVal > 0 ? `• Estimasi Laba  : <b>${rp(profitVal)}</b>\n` : '') +
+        (costVal > 0
+          ? (profitVal > 0 ? `• Estimasi Laba  : <b>${rp(profitVal)}</b>\n` : '')
+          : `• Estimasi Laba  : <i>belum bisa dihitung — harga modal item belum diisi</i>\n`) +
         `• Status Pengerjaan : <b>📅 Antrean Lapangan (Progres 25%)</b>\n` +
         `  <code>[██░░░░░░░░] 25%</code>\n` +
         `━━━━━━━━━━━━━━━━━━━━━\n` +
@@ -4886,7 +4900,7 @@ async function execQuote(chat_id: number, p: any): Promise<void> {
     chat_id,
     pdfBytes,
     safeName,
-    `📄 <b>${isStore ? 'Surat Penawaran Jasa &amp; Subkon (Toko)' : 'Surat Penawaran Resmi'}: <code>${esc(number)}</code></b>\nKlien/Toko: <b>${esc(name)}</b>\nTotal: <b>${rp(tot)}</b>\nEstimasi Laba: <b>${rp(laba)}</b>`
+    `📄 <b>${isStore ? 'Surat Penawaran Jasa &amp; Subkon (Toko)' : 'Surat Penawaran Resmi'}: <code>${esc(number)}</code></b>\nKlien/Toko: <b>${esc(name)}</b>\nTotal: <b>${rp(tot)}</b>\n` + (totalModal > 0 ? `Estimasi Laba: <b>${rp(laba)}</b>` : `Estimasi Laba: <i>belum bisa dihitung — harga modal item belum diisi</i>`)
   );
 
   const quoteSuffix = (number.match(/(\d+)$/) || [null, ''])[1] || quote.id.slice(0, 8);

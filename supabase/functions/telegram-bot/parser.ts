@@ -33,6 +33,25 @@ export function isExplicitNewQuoteOrInvoice(raw: string): boolean {
 }
 
 /**
+ * Deal guard: a message about terms & conditions (syarat, ketentuan, garansi,
+ * pembayaran, pelunasan, DP, cicilan) is NOT a deal confirmation unless the
+ * user explicitly says "deal". Without this guard, a word like "disepakati"
+ * inside a terms text (e.g. "Pembayaran DP 50% saat jadwal disepakati")
+ * hijacks the conversation into the deal flow and marks quotes as accepted.
+ * Genuine confirmations ("deal ya", "proyek pak yusuf deal", "klien sepakat
+ * pasang") still trigger the deal flow.
+ */
+export function isDealMessage(raw: string): boolean {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return false;
+  const talksTerms = /\b(?:syarat|ketentuan|garansi|pembayaran|pelunasan|cicilan|dp)\b/i.test(trimmed);
+  const saysDeal = /\bdeal\b/i.test(trimmed);
+  if (talksTerms && !saysDeal) return false;
+  return /(?:^|\s)(?:deal|sepakat|disepakati|setuju|diterima|di\s*terima|deal\s*ya|jadi\s*pasang|acc)(?:$|\s|[!?.,])/i.test(trimmed) ||
+    /(?:penawaran|quote)\s*(?:sudah\s*)?(?:di\s*)?terima/i.test(trimmed);
+}
+
+/**
  * Ensures standalone address/Google Maps fast-path only intercepts location
  * updates and never hijacks new quote/invoice/project creation or edits.
  */
