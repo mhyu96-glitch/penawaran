@@ -919,7 +919,7 @@ async function latestPending(chat_id: number, statuses = ['pending', 'need_locat
 // ------------------------------------------------------------------ context memory
 async function getChatContext(chat_id: number): Promise<{ client_name?: string; doc_id?: string; doc_type?: string } | null> {
   try {
-    const since = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
     const { data } = await db
       .from('telegram_pending_actions')
       .select('payload')
@@ -2466,15 +2466,18 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
     }
   }
 
-  // Post-Gemini guard (ronde 2): Gemini bisa salah mengklasifikasikan teks
-  // syarat & ketentuan sebagai deal_project karena kata "disepakati" di dalam
-  // teks syarat (mis. "Pembayaran DP 50% saat jadwal disepakati"). Alihkan
-  // ke edit_document dengan terms = teks pesan lengkap, target dari konteks
-  // chat aktif. Pesan deal asli ("deal ya", "proyek pak yusuf deal")
-  // tidak kena guard ini karena mengandung kata "deal" yang eksplisit.
-  if (r.intent === 'deal_project' && isTermsUpdateMessage(text)) {
+  // Post-Gemini guard (ronde 3 — perbaiki betul): teks syarat & ketentuan
+  // harus SELALU jadi edit_document dengan terms = teks pesan lengkap,
+  // apa pun klasifikasi Gemini. Gemini kadang mengklasifikasikan teks syarat
+  // sebagai deal_project (karena kata "disepakati"), kadang benar sebagai
+  // edit_document tapi mengosongkan field terms — dua-duanya membuat syarat
+  // tidak pernah tersimpan. Guard ini menutup kedua lubang itu.
+  // Pertanyaan soal syarat ("garansinya berapa bulan?") tidak kena guard
+  // ini karena mengandung tanda tanya / kata tanya.
+  const looksLikeTermsQuestion = /\?|\b(?:berapa|apa|bagaimana|apakah|cek|lihat|tampilkan|mana|kapan|di\s*mana)\b/i.test(text);
+  if (isTermsUpdateMessage(text) && !looksLikeTermsQuestion && (r.intent === 'deal_project' || r.intent === 'edit_document')) {
     r.intent = 'edit_document';
-    r.terms = text.trim();
+    if (!r.terms) r.terms = text.trim();
     r.target_doc_type = r.target_doc_type || 'auto';
     const genericTarget = !r.target_text || /^(terakhir|last|terbaru|kemarin|ini|itu|nya|klien|pelanggan|proyek|projek)$/i.test((r.target_text || '').trim());
     if (genericTarget && chatContext?.client_name) {
@@ -2615,7 +2618,10 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
 
     // ---------------------------------------------------- EDIT PENAWARAN & FAKTUR & INPUT SN (EDIT DOCUMENT)
     case 'edit_document': {
-      const t = (r.target_text || r.client_name || '').trim();
+      let t = (r.target_text || r.client_name || '').trim();
+      // Pertahanan lapis kedua: kalau target masih kosong, pakai klien aktif
+      // dari konteks percakapan (mis. setelah deal / edit sebelumnya).
+      if (!t && chatContext?.client_name) t = chatContext.client_name;
       if (!t) {
         return send(chat_id, 'Dokumen mana yang mau diedit bro? Contoh: <i>faktur pak yusuf mau masukkan SN NVR</i> atau <i>edit penawaran pak hendra</i>');
       }
@@ -2631,6 +2637,10 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
 
       const doc = match.doc;
       const docType = match.docType;
+
+      // Kunci konteks ke klien dokumen ini supaya pesan lanjutan (mis. kirim
+      // teks syarat tanpa menyebut nama) langsung ketemu targetnya.
+      await setChatContext(chat_id, { client_name: doc.to_client, doc_id: doc.id, doc_type: docType });
 
       const itemTable = docType === 'invoice' ? 'invoice_items' : 'quote_items';
       const docFk = docType === 'invoice' ? 'invoice_id' : 'quote_id';
