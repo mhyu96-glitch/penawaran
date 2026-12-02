@@ -49,6 +49,22 @@ const CANDIDATE_MODELS = [
 
 const db = createClient(env('SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY'));
 
+// ------------------------------------------------------------------ portal klien (QR PDF)
+// URL portal klien untuk QR di PDF penawaran/faktur. access_key TIDAK PERNAH
+// ditulis ke log/chat/file — hanya dipakai membangun URL lalu masuk ke QR.
+const PORTAL_BASE_URL = 'https://borneoetam.online';
+async function portalQrUrl(clientId?: string | null, accessKey?: string | null): Promise<string> {
+  if (accessKey) return `${PORTAL_BASE_URL}/portal/${accessKey}`;
+  if (!clientId) return PORTAL_BASE_URL;
+  try {
+    const { data } = await db.from('clients').select('access_key').eq('id', clientId).maybeSingle();
+    const key = (data as any)?.access_key;
+    return key ? `${PORTAL_BASE_URL}/portal/${key}` : PORTAL_BASE_URL;
+  } catch {
+    return PORTAL_BASE_URL;
+  }
+}
+
 // ------------------------------------------------------------------ util
 const esc = (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const rp = formatRupiah;
@@ -2841,6 +2857,9 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
         docCategory,
         docNumber,
         dateStr: docDateStr,
+        status: doc.status,
+        qrUrl: await portalQrUrl(doc.client_id, doc.clients?.access_key),
+        validUntilOrDueDate: docType === 'invoice' ? doc.due_date : doc.valid_until,
         clientName: doc.to_client,
         clientPhone: doc.to_phone,
         clientAddress: doc.to_address,
@@ -3570,6 +3589,8 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
         type: 'invoice',
         docNumber: invNumber,
         dateStr: tglPasang,
+        status: 'Draf',
+        qrUrl: await portalQrUrl(quote?.client_id || inst?.client_id),
         clientName: inst.client_name,
         clientPhone: inst.client_phone,
         clientAddress: inst.address_landmark,
@@ -4414,6 +4435,9 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
           ? (doc.invoice_date || doc.created_at?.slice(0, 10) || nowParts().iso)
           : (doc.created_at ? doc.created_at.slice(0, 10) : nowParts().iso),
         dueDateStr: isInv ? doc.due_date : undefined,
+        status: doc.status,
+        qrUrl: await portalQrUrl(doc.client_id, doc.clients?.access_key),
+        validUntilOrDueDate: isInv ? doc.due_date : doc.valid_until,
         clientName: doc.to_client,
         clientPhone: doc.to_phone || '',
         clientAddress: doc.to_address || '',
@@ -4918,6 +4942,8 @@ async function execQuote(chat_id: number, p: any): Promise<void> {
     docCategory,
     docNumber: number,
     dateStr: nowParts().iso,
+    status: 'Draf',
+    qrUrl: await portalQrUrl(clientId),
     clientName: name,
     clientPhone: p.client_phone,
     clientAddress: p.client_address,
@@ -5088,6 +5114,9 @@ async function execInvoice(chat_id: number, p: any): Promise<void> {
     docCategory,
     docNumber: number,
     dateStr: nowParts().iso,
+    status: dp >= tot && tot > 0 ? 'Lunas' : (dp > 0 ? 'DP Diterima' : 'Draf'),
+    qrUrl: await portalQrUrl(clientId),
+    validUntilOrDueDate: new Date(Date.now() + 14 * 86400000).toISOString(),
     clientName: name,
     clientPhone: p.client_phone,
     clientAddress: p.client_address,

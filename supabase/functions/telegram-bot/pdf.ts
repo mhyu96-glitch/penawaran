@@ -46,6 +46,8 @@ export interface QuotePdfData {
   warrantyMonths?: number;
   warrantyUrl?: string;
   signatureBase64?: string;
+  status?: string; // status dokumen utk pill (mis. 'Diterima'); kosong = tanpa pill
+  qrUrl?: string; // URL QR (portal klien); kosong = https://borneoetam.online
 }
 
 export const formatRupiah = (val: number): string => {
@@ -889,6 +891,498 @@ function renderKwitansi(doc: jsPDF, data: QuotePdfData): Uint8Array {
   return new Uint8Array(rawBytes);
 }
 
+// =========================================================================
+// RENDERER v5 — "Premium Navy" untuk Penawaran & Faktur
+// Port dari /tmp/gen_quote_pdf_v5.ts (penawaran) & /tmp/gen_invoice_pdf_v5.ts
+// (faktur). Surat Jalan & BAST tetap memakai layout lama di
+// generateBorneoDocumentPdf. Tanpa stempel (dihapus atas permintaan Baginda).
+// QR: data.qrUrl (portal klien) atau fallback https://borneoetam.online.
+// Pill status: data.status (mis. 'Diterima'/'Terkirim'); kosong = tanpa pill.
+// =========================================================================
+function renderQuoteInvoiceV5(doc: jsPDF, data: QuotePdfData): Uint8Array {
+  const isInvoice = data.type === 'invoice';
+  const compact = isInvoice; // faktur dipadatkan (lebih banyak item + baris DP)
+  const isStore = data.docCategory === 'partner_service';
+
+  const NAVY: [number, number, number] = [10, 25, 47];
+  const NAVY2: [number, number, number] = [23, 48, 84];
+  const BLUE: [number, number, number] = [29, 78, 216];
+  const BLUE_LT: [number, number, number] = [239, 246, 255];
+  const GOLD: [number, number, number] = [176, 141, 63];
+  const INK: [number, number, number] = [15, 23, 42];
+  const MUTED: [number, number, number] = [100, 116, 139];
+  const LINE: [number, number, number] = [226, 232, 240];
+  const CARD: [number, number, number] = [248, 250, 252];
+
+  const W = 210;
+  const H = 297;
+  const M = 16;
+  const CW = W - M * 2; // 178
+  const RX = W - M; // 194
+
+  // --- Judul & label sesuai tipe dokumen ---
+  const docLabel = isInvoice ? 'I N V O I C E' : 'Q U O T A T I O N';
+  const docTitle = isStore
+    ? (isInvoice ? 'Faktur Jasa & Subkon (Toko)' : 'Penawaran Jasa & Subkon (Toko)')
+    : (isInvoice ? 'Faktur Tagihan' : 'Surat Penawaran Harga');
+  const docSubtitle = isInvoice
+    ? 'Tagihan resmi perangkat & layanan instalasi'
+    : 'Penawaran resmi perangkat & layanan instalasi';
+
+  // =========================================================================
+  // 1. HEADER — navy + dekorasi lingkaran + garis emas
+  // =========================================================================
+  doc.setFillColor(NAVY[0], NAVY[1], NAVY[2]);
+  doc.rect(0, 0, W, 33, 'F');
+  doc.setDrawColor(NAVY2[0], NAVY2[1], NAVY2[2]);
+  doc.setLineWidth(0.6);
+  doc.circle(198, 8, 26);
+  doc.circle(198, 8, 19);
+  doc.setFillColor(GOLD[0], GOLD[1], GOLD[2]);
+  doc.rect(0, 33, W, 1.4, 'F');
+
+  doc.setTextColor(GOLD[0], GOLD[1], GOLD[2]);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.text('CCTV  •  KOMPUTER KASIR  •  POS SOLUTION', M, 10);
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(22);
+  doc.text('BORNEO ETAM', M, 21);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(191, 219, 254);
+  doc.text('Spesialis Pengadaan & Instalasi CCTV HD/IP PoE serta Komputer Kasir POS', M, 28);
+
+  doc.setFontSize(8);
+  doc.setTextColor(255, 255, 255);
+  doc.text('WhatsApp  0822-5131-4646', RX, 13, { align: 'right' });
+  doc.text(data.companyWebsite || 'Borneoetam.com', RX, 19, { align: 'right' });
+  doc.setTextColor(148, 163, 184);
+  doc.text('Samarinda - Kalimantan Timur', RX, 25, { align: 'right' });
+
+  // =========================================================================
+  // 2. JUDUL + STATUS PILL
+  // =========================================================================
+  let y = 46;
+  doc.setTextColor(GOLD[0], GOLD[1], GOLD[2]);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.text(docLabel, M, y);
+  doc.setTextColor(NAVY[0], NAVY[1], NAVY[2]);
+  doc.setFontSize(18);
+  doc.text(docTitle, M, y + 8);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
+  doc.text(docSubtitle, M, y + 14);
+
+  // Status pill (kanan) — hanya bila status tersedia
+  const statusText = (data.status || '').trim();
+  if (statusText) {
+    const pillLabel = statusText.toUpperCase();
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    const pillW = Math.max(30, doc.getTextWidth(pillLabel) + 14);
+    const pillH = 8;
+    const pillX = RX - pillW;
+    doc.setFillColor(BLUE[0], BLUE[1], BLUE[2]);
+    doc.roundedRect(pillX, y - 5.5, pillW, pillH, 4, 4, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.text(pillLabel, pillX + pillW / 2, y + 0.2, { align: 'center' });
+  }
+  doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.text(`No: ${data.docNumber}`, RX, y + 8, { align: 'right' });
+
+  // =========================================================================
+  // 3. GRID INFO — kartu beraksen kiri
+  // =========================================================================
+  y += compact ? 15 : 17;
+  const infoY = y;
+  const infoH = 26;
+  const halfW = (CW - 6) / 2;
+  const smallLabel = (x: number, yy: number, t: string) => {
+    doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7);
+    doc.text(t, x, yy);
+  };
+  // Kartu kiri — klien (aksen biru)
+  doc.setFillColor(CARD[0], CARD[1], CARD[2]);
+  doc.roundedRect(M, infoY, halfW, infoH, 2.5, 2.5, 'F');
+  doc.setDrawColor(LINE[0], LINE[1], LINE[2]);
+  doc.setLineWidth(0.3);
+  doc.roundedRect(M, infoY, halfW, infoH, 2.5, 2.5, 'S');
+  doc.setFillColor(BLUE[0], BLUE[1], BLUE[2]);
+  doc.roundedRect(M, infoY, 1.6, infoH, 0.8, 0.8, 'F');
+  smallLabel(M + 6, infoY + 6, isStore ? 'TOKO / PARTNER PENERIMA' : 'DITUJUKAN KEPADA');
+  doc.setTextColor(INK[0], INK[1], INK[2]);
+  doc.setFont('helvetica', 'bold');
+  // Nama klien auto-fit: kecilkan font kalau nama terlalu panjang
+  const clientName = data.clientName || 'Pelanggan Terhormat';
+  let clientFont = 11.5;
+  const clientMaxW = halfW - 12;
+  doc.setFontSize(clientFont);
+  while (clientFont > 8.5 && doc.getTextWidth(clientName) > clientMaxW) {
+    clientFont -= 0.5;
+    doc.setFontSize(clientFont);
+  }
+  doc.text(clientName, M + 6, infoY + 11.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
+  // Lokasi: satu baris, potong dengan elipsis bila terlalu panjang
+  const rawAddr = (data.clientAddress || 'Samarinda, Kalimantan Timur').trim();
+  let locText = `Lokasi: ${rawAddr}`;
+  doc.setFontSize(8.5);
+  while (doc.getTextWidth(locText) > clientMaxW && locText.length > 12) {
+    locText = locText.slice(0, -4) + '…';
+  }
+  doc.text(locText, M + 6, infoY + 17.5);
+  doc.text(`Kontak/WhatsApp: ${data.clientPhone || '-'}`, M + 6, infoY + 22.5);
+  // Kartu kanan — detail (aksen navy)
+  const dx = M + halfW + 6;
+  doc.setFillColor(CARD[0], CARD[1], CARD[2]);
+  doc.roundedRect(dx, infoY, halfW, infoH, 2.5, 2.5, 'F');
+  doc.setDrawColor(LINE[0], LINE[1], LINE[2]);
+  doc.roundedRect(dx, infoY, halfW, infoH, 2.5, 2.5, 'S');
+  doc.setFillColor(NAVY[0], NAVY[1], NAVY[2]);
+  doc.roundedRect(dx, infoY, 1.6, infoH, 0.8, 0.8, 'F');
+  smallLabel(dx + 6, infoY + 6, 'DETAIL DOKUMEN');
+  const dueLabel = isInvoice ? 'Jatuh Tempo' : 'Masa Berlaku';
+  const dueValue = isInvoice
+    ? (data.validUntilOrDueDate ? (formatDateIndo(data.validUntilOrDueDate) || data.validUntilOrDueDate) : '7 Hari Kalender')
+    : '14 Hari Kalender';
+  const meta: Array<[string, string]> = [
+    ['Nomor', data.docNumber],
+    ['Tanggal Terbit', formatDateIndo(data.dateStr) || data.dateStr],
+    [dueLabel, dueValue],
+  ];
+  let my = infoY + 11.5;
+  doc.setFontSize(8.5);
+  for (const [k, v] of meta) {
+    doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
+    doc.setFont('helvetica', 'normal');
+    doc.text(k, dx + 6, my);
+    doc.setTextColor(INK[0], INK[1], INK[2]);
+    doc.setFont('helvetica', 'bold');
+    doc.text(v, dx + halfW - 5, my, { align: 'right' });
+    my += 5;
+  }
+
+  // =========================================================================
+  // 4. TABEL ITEM — kategori beraksen kiri biru
+  // =========================================================================
+  y = infoY + infoH + (compact ? 8 : 9);
+  const colNo = M;
+  const colDesc = M + 12;
+  const colQty = M + 103;
+  const colPriceR = M + 143;
+  const colAmtR = RX - 3;
+  const rowH = compact ? 8 : 9.5;
+  const rowTextY = compact ? 5.7 : 6.2;
+
+  doc.setFillColor(NAVY[0], NAVY[1], NAVY[2]);
+  doc.roundedRect(M, y, CW, 9, 1.5, 1.5, 'F');
+  doc.setFillColor(NAVY[0], NAVY[1], NAVY[2]);
+  doc.rect(M, y + 5, CW, 4, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.text('No', colNo + 3, y + 6);
+  doc.text('Deskripsi Perangkat & Layanan', colDesc, y + 6);
+  doc.text('Qty / Sat', colQty, y + 6);
+  doc.text('Harga Satuan', colPriceR, y + 6, { align: 'right' });
+  doc.text('Jumlah Total', colAmtR, y + 6, { align: 'right' });
+  y += 9;
+
+  const activeItems = (data.items || []).filter(
+    (it) => it && it.description && Number(it.quantity) > 0 && it.unit !== 'Header',
+  );
+  const groups: Record<ItemCategory, DocItem[]> = {
+    item_utama: [],
+    material_tambahan: [],
+    jasa_akomodasi: [],
+  };
+  for (const it of activeItems) {
+    groups[classifyItem(it)].push(it);
+  }
+  const categoryConfigs: { key: ItemCategory; title: string }[] = [
+    { key: 'item_utama', title: '1. Item Utama' },
+    { key: 'material_tambahan', title: '2. Material Tambahan' },
+    { key: 'jasa_akomodasi', title: '3. Jasa dan Akomodasi' },
+  ];
+
+  // Subtotal dihitung dari SEMUA item (benar walau tabel terpotong halaman)
+  const subtotal = activeItems.reduce(
+    (s, it) => s + Number(it.quantity) * Number(it.unit_price || 0),
+    0,
+  );
+  let rowCounter = 1;
+  for (const cfg of categoryConfigs) {
+    const itemsInCat = groups[cfg.key];
+    if (itemsInCat.length === 0) continue;
+    doc.setFillColor(BLUE_LT[0], BLUE_LT[1], BLUE_LT[2]);
+    doc.rect(M, y, CW, 6, 'F');
+    doc.setFillColor(BLUE[0], BLUE[1], BLUE[2]);
+    doc.rect(M, y, 1.6, 6, 'F');
+    doc.setTextColor(BLUE[0], BLUE[1], BLUE[2]);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.text(cfg.title, colDesc, y + 4.2);
+    y += 6;
+    for (const it of itemsInCat) {
+      const lineTotal = Number(it.quantity) * Number(it.unit_price || 0);
+      doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      doc.text(String(rowCounter).padStart(2, '0'), colNo + 3, y + rowTextY);
+      doc.setTextColor(INK[0], INK[1], INK[2]);
+      doc.setFont('helvetica', 'bold');
+      const desc = it.description.length > 52 ? it.description.slice(0, 50) + '...' : it.description;
+      doc.text(desc, colDesc, y + rowTextY);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
+      doc.text(`${it.quantity} ${it.unit || 'Unit'}`, colQty, y + rowTextY);
+      if (isStore && Number(it.unit_price) === 0) {
+        doc.setFontSize(7.2);
+        doc.setTextColor(148, 163, 184);
+        doc.text('(Bawaan Toko)', colPriceR, y + rowTextY, { align: 'right' });
+        doc.text('Non-Tagihan', colAmtR, y + rowTextY, { align: 'right' });
+      } else {
+        doc.text(formatRupiah(it.unit_price), colPriceR, y + rowTextY, { align: 'right' });
+        doc.setTextColor(INK[0], INK[1], INK[2]);
+        doc.setFont('helvetica', 'bold');
+        doc.text(formatRupiah(lineTotal), colAmtR, y + rowTextY, { align: 'right' });
+      }
+      doc.setDrawColor(LINE[0], LINE[1], LINE[2]);
+      doc.setLineWidth(0.25);
+      doc.line(M, y + rowH, RX, y + rowH);
+      y += rowH;
+      rowCounter++;
+    }
+    if (y > 214) break; // jaga agar tidak meluber ke bawah (perilaku lama)
+  }
+
+  // =========================================================================
+  // 5. TOTAL — subtotal/diskon (+DP faktur) + kartu besar + terbilang
+  // =========================================================================
+  const discount = Number(data.discountAmount || 0);
+  const grandTotal = Math.max(0, subtotal - discount);
+  const dpAmount = Number(data.downPaymentAmount || 0);
+  const remaining = Math.max(0, grandTotal - dpAmount);
+
+  y += compact ? 5 : 6;
+  const sumX = RX - 78;
+  doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.text('Subtotal', sumX, y);
+  doc.setTextColor(INK[0], INK[1], INK[2]);
+  doc.text(formatRupiah(subtotal), RX - 3, y, { align: 'right' });
+  y += compact ? 6 : 7;
+  doc.text('Diskon', sumX, y);
+  doc.text(formatRupiah(discount), RX - 3, y, { align: 'right' });
+  if (isInvoice && dpAmount > 0) {
+    y += 6;
+    doc.text('DP Dibayar', sumX, y);
+    doc.setTextColor(22, 163, 74);
+    doc.text(formatRupiah(dpAmount), RX - 3, y, { align: 'right' });
+    doc.setTextColor(INK[0], INK[1], INK[2]);
+  }
+  y += 5;
+  doc.setDrawColor(NAVY[0], NAVY[1], NAVY[2]);
+  doc.setLineWidth(0.7);
+  doc.line(sumX, y, RX - 3, y);
+  y += 7;
+  // Kartu besar navy + aksen emas kiri
+  const bigLabel = isInvoice ? 'SISA TAGIHAN' : 'TOTAL';
+  const bigAmount = isInvoice ? remaining : grandTotal;
+  doc.setFillColor(NAVY[0], NAVY[1], NAVY[2]);
+  doc.roundedRect(sumX - 5, y - 6, 83, 12, 2, 2, 'F');
+  doc.setFillColor(GOLD[0], GOLD[1], GOLD[2]);
+  doc.roundedRect(sumX - 5, y - 6, 1.8, 12, 0.9, 0.9, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.text(bigLabel, sumX + 2, y + 2.5);
+  doc.setFontSize(13);
+  doc.text(formatRupiah(bigAmount), RX - 8, y + 2.5, { align: 'right' });
+  y += 10;
+  doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(8.5);
+  const words = terbilang(bigAmount);
+  doc.text(`Terbilang: ${words.charAt(0).toUpperCase() + words.slice(1)} rupiah`, M, y);
+  // Badge LUNAS (faktur lunas) — perilaku lama dipertahankan
+  if (isInvoice && (data.isPaid || remaining <= 0)) {
+    y += 4;
+    doc.saveGraphicsState();
+    doc.setDrawColor(22, 101, 52);
+    doc.setTextColor(22, 101, 52);
+    doc.setLineWidth(0.8);
+    doc.roundedRect(M, y, 40, 9, 2, 2, 'D');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.text('✓ LUNAS / PAID', M + 20, y + 6, { align: 'center' });
+    doc.restoreGraphicsState();
+    y += 11;
+  }
+
+  // =========================================================================
+  // 6. PEMBAYARAN (kiri) + SYARAT (kanan)
+  // =========================================================================
+  y += compact ? 5 : 7;
+  const boxY = y;
+  const boxH = compact ? 33 : 37;
+
+  doc.setFillColor(CARD[0], CARD[1], CARD[2]);
+  doc.roundedRect(M, boxY, halfW, boxH, 2.5, 2.5, 'F');
+  doc.setDrawColor(LINE[0], LINE[1], LINE[2]);
+  doc.setLineWidth(0.3);
+  doc.roundedRect(M, boxY, halfW, boxH, 2.5, 2.5, 'S');
+  smallLabel(M + 5, boxY + 6.5, 'PEMBAYARAN RESMI VIA TRANSFER BANK');
+  doc.setTextColor(BLUE[0], BLUE[1], BLUE[2]);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.text('Bank BCA (014)', M + 5, boxY + (compact ? 12 : 13));
+  doc.setTextColor(INK[0], INK[1], INK[2]);
+  doc.setFontSize(13);
+  doc.text('5135400278', M + 5, boxY + (compact ? 18.5 : 20));
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
+  doc.text('Atas Nama: Muhammad Wahyu', M + 5, boxY + (compact ? 23.5 : 26));
+  doc.setFillColor(BLUE_LT[0], BLUE_LT[1], BLUE_LT[2]);
+  doc.setDrawColor(191, 219, 254);
+  doc.roundedRect(M + 5, boxY + (compact ? 26.5 : 29), halfW - 10, compact ? 5.5 : 6, 2, 2, 'FD');
+  doc.setTextColor(30, 64, 175);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.text('Garansi Resmi Hardware 12 Bulan Distributor', M + 5, boxY + (compact ? 30 : 33));
+
+  const sx = M + halfW + 6;
+  smallLabel(sx, boxY + 6.5, 'SYARAT & KETENTUAN LAYANAN');
+  const termsFont = compact ? 8 : 8.5;
+  const termsLine = compact ? 3.8 : 4.0;
+  const termsGap = compact ? 1.5 : 1.8;
+  doc.setFontSize(termsFont);
+  const partnerTerms = [
+    'Penawaran/Faktur ini khusus mencakup jasa instalasi teknis, konfigurasi, dan biaya akomodasi lapangan.',
+    'Seluruh unit/material utama disediakan langsung oleh pihak Toko/Pemberi Kerja.',
+    'Pembayaran diselesaikan setelah serah terima pekerjaan (BAST).',
+  ];
+  const standardTerms = [
+    'Seluruh unit kamera, NVR/DVR & Harddisk WD Purple bergaransi resmi 12 Bulan.',
+    'Penarikan kabel rapi menggunakan pelindung pipa klem standar instalasi kelistrikan.',
+    'Pembayaran DP 50% saat jadwal disepakati, pelunasan 50% setelah uji coba selesai.',
+  ];
+  const defaultTerms = isStore ? partnerTerms : standardTerms;
+  const rawTerms = (data.terms || '').replace(/\[CATEGORY:[a-zA-Z0-9_-]+\]/g, '').trim();
+  const termsList = rawTerms
+    ? rawTerms.split('\n').filter(Boolean).map((t) => t.replace(/^\s*\d+[.)]\s*/, '').trim()).filter(Boolean)
+    : defaultTerms;
+  let ty = boxY + 13;
+  let termsBottom = ty;
+  for (let i = 0; i < termsList.slice(0, 4).length; i++) {
+    const t = termsList[i];
+    doc.setTextColor(BLUE[0], BLUE[1], BLUE[2]);
+    doc.setFont('helvetica', 'bold');
+    doc.text(`${i + 1}.`, sx, ty);
+    doc.setTextColor(INK[0], INK[1], INK[2]);
+    doc.setFont('helvetica', 'normal');
+    const lines = doc.splitTextToSize(t, halfW - 7);
+    doc.text(lines, sx + 5, ty);
+    // jsPDF menggambar baris array dgn spasi fontSize*1.15 — lacak ujung bawah nyata
+    const lineH = termsFont * 1.15 * 25.4 / 72;
+    termsBottom = Math.max(termsBottom, ty + (lines.length - 1) * lineH + 3);
+    ty += lines.length * termsLine + termsGap;
+  }
+
+  // =========================================================================
+  // 7. QR PORTAL KLIEN + TANDA TANGAN
+  // =========================================================================
+  y = Math.max(boxY + boxH, termsBottom) + (compact ? 4 : 5);
+  const qrSize = compact ? 16 : 17;
+  const qrUrl = (data.qrUrl || '').trim() || 'https://borneoetam.online';
+  const qrCaption = qrUrl.includes('/portal/') ? 'Pindai — Portal Klien' : 'Pindai untuk verifikasi';
+  try {
+    const qr = qrcode(0, 'M');
+    qr.addData(qrUrl);
+    qr.make();
+    const mod = qr.getModuleCount();
+    const cell = qrSize / mod;
+    doc.setFillColor(255, 255, 255);
+    doc.roundedRect(M, y, qrSize + 4, qrSize + 10, 2, 2, 'F');
+    doc.setDrawColor(LINE[0], LINE[1], LINE[2]);
+    doc.roundedRect(M, y, qrSize + 4, qrSize + 10, 2, 2, 'S');
+    doc.setFillColor(INK[0], INK[1], INK[2]);
+    for (let r = 0; r < mod; r++) {
+      for (let c = 0; c < mod; c++) {
+        if (qr.isDark(r, c)) doc.rect(M + 2 + c * cell, y + 2 + r * cell, cell + 0.2, cell + 0.2, 'F');
+      }
+    }
+  } catch {
+    // QR gagal dibuat — lanjut tanpa QR, dokumen tetap valid
+  }
+  doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7);
+  doc.text(qrCaption, M + (qrSize + 4) / 2, y + qrSize + 8, { align: 'center' });
+
+  // Tanda tangan (kanan) — DI BAWAH nama perusahaan, kecil & rapi
+  const sigX = RX - 62;
+  const sigW = compact ? 30 : 32;
+  const sigH = compact ? 9 : 10;
+  const sigYOff = compact ? 14 : 15;
+  const nameYOff = compact ? 26 : 29;
+  doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.text(`Samarinda, ${formatDateIndo(data.dateStr) || data.dateStr}`, sigX, y + 2);
+  doc.text('Hormat kami,', sigX, y + 7);
+  doc.setTextColor(INK[0], INK[1], INK[2]);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.text(data.companyName || 'Borneo Etam CCTV & Komputer Kasir', sigX, y + 12);
+  const sigImg = data.signatureBase64 || DEFAULT_OWNER_SIGNATURE;
+  if (sigImg) {
+    try {
+      doc.addImage(sigImg, 'PNG', sigX + 12, y + sigYOff, sigW, sigH);
+    } catch {
+      // tanpa gambar tanda tangan
+    }
+  }
+  const nameY = y + nameYOff;
+  doc.setDrawColor(LINE[0], LINE[1], LINE[2]);
+  doc.setLineWidth(0.4);
+  doc.line(sigX, nameY, RX, nameY);
+  doc.setTextColor(INK[0], INK[1], INK[2]);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.text('( Muhammad Wahyu )', sigX, nameY + 5);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
+  doc.text('Owner / Technical Lead', sigX, nameY + 9.5);
+
+  // =========================================================================
+  // 8. FOOTER
+  // =========================================================================
+  doc.setDrawColor(LINE[0], LINE[1], LINE[2]);
+  doc.setLineWidth(0.4);
+  doc.line(M, H - 14, RX, H - 14);
+  doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.text('Dokumen resmi diterbitkan secara sah melalui Borneo Etam AI Command Center.', M, H - 9.5);
+  doc.text('Halaman 1 dari 1', RX, H - 9.5, { align: 'right' });
+
+  const rawBytes = doc.output('arraybuffer');
+  return new Uint8Array(rawBytes);
+}
+
 export function generateBorneoDocumentPdf(data: QuotePdfData): Uint8Array {
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -902,7 +1396,12 @@ export function generateBorneoDocumentPdf(data: QuotePdfData): Uint8Array {
   if (data.type === 'kwitansi') {
     return renderKwitansi(doc, data);
   }
-  const isInvoice = data.type === 'invoice';
+  if (data.type === 'quote' || data.type === 'invoice') {
+    return renderQuoteInvoiceV5(doc, data);
+  }
+  // quote/invoice sudah di-return oleh renderQuoteInvoiceV5 di atas;
+  // body lama ini hanya berjalan untuk surat_jalan & bast.
+  const isInvoice = false;
   const isSuratJalan = data.type === 'surat_jalan';
   const isBast = data.type === 'bast';
 
