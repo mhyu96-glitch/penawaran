@@ -32,6 +32,9 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { formatCurrency, safeFormat, calculateBillableSubtotal, calculateTotal, calculateItemTotal, getStatusVariant, cn, getCleanTerms } from '@/lib/utils';
 import { generatePdf } from '@/utils/pdfGenerator';
 import { DocumentItemsTable } from '@/components/DocumentItemsTable';
+import { PrintDocument } from '@/components/print/PrintDocument';
+import { terbilangCapitalized } from '@/utils/terbilang';
+import { DEFAULT_OWNER_SIGNATURE } from '@/utils/signature';
 import ProfitAnalysisCard from '@/components/ProfitAnalysisCard';
 import DocumentTimeline from '@/components/DocumentTimeline';
 import SendDocumentDialog from '@/components/SendDocumentDialog';
@@ -103,6 +106,8 @@ const InvoiceView = () => {
     const [isGeneratingPDF, setIsGeneratingPDF] = useState(false);
     const [isPaymentFormOpen, setIsPaymentFormOpen] = useState(false);
     const [isSendDialogOpen, setIsSendDialogOpen] = useState(false);
+    // URL portal klien untuk QR di cetak (diisi dari clients.access_key).
+    const [portalUrl, setPortalUrl] = useState('https://borneoetam.online');
     const [selectedPayment, setSelectedPayment] = useState<Payment | null>(null);
     const [paymentToDelete, setPaymentToDelete] = useState<Payment | null>(null);
     const invoiceRef = useRef<HTMLDivElement>(null);
@@ -124,6 +129,22 @@ const InvoiceView = () => {
 
         const currentInvoice = invoiceRes.data as InvoiceDetails;
         setInvoice(currentInvoice);
+
+        // QR cetak -> portal klien (bukan homepage). access_key dibaca dari
+        // tabel clients; kalau gagal/tidak ada, fallback ke homepage.
+        if (currentInvoice.client_id) {
+            try {
+                const { data: clientRow } = await supabase.from('clients')
+                    .select('access_key')
+                    .eq('id', currentInvoice.client_id)
+                    .single();
+                if (clientRow?.access_key) {
+                    setPortalUrl(`https://borneoetam.online/portal/${clientRow.access_key}`);
+                }
+            } catch {
+                // fallback: portalUrl tetap homepage
+            }
+        }
 
         const [profileRes, paymentsRes] = await Promise.all([
             supabase.from('profiles').select('*').eq('id', currentInvoice.user_id).single(),
@@ -320,6 +341,21 @@ const InvoiceView = () => {
 
     const cleanTerms = useMemo(() => getCleanTerms(invoice?.terms), [invoice?.terms]);
 
+    // Syarat untuk cetak v5: pecah per baris, buang nomor urut yang sudah ada.
+    const printTerms = useMemo(() => {
+        if (!cleanTerms) return [] as string[];
+        return cleanTerms
+            .split('\n')
+            .map((t) => t.replace(/^\s*\d+[.)]\s*/, '').trim())
+            .filter(Boolean);
+    }, [cleanTerms]);
+
+    // Sisa tagihan versi cetak v5 (sama seperti PDF bot): total - DP.
+    // CATATAN: berbeda dengan balanceDue layar (total - settled - DP).
+    // Pembayaran yang catatannya "Uang Muka (DP ...)" adalah penerimaan DP itu
+    // sendiri, jadi menjumlahkannya dengan down_payment_amount menghitung ganda.
+    const printRemaining = useMemo(() => Math.max(0, total - downPaymentAmount), [total, downPaymentAmount]);
+
     // K10: efek penulisan status otomatis DIPERSEMPIT — hanya PROMOSI ke Lunas
     // (saat lunas penuh tapi status masih Terkirim, mis. setelah approve bukti
     // transfer / webhook). Cabang DEMOSI (Lunas -> Terkirim) DIHAPUS: halaman
@@ -461,7 +497,7 @@ const InvoiceView = () => {
             {/* ========================================================================= */}
             {/* MAIN SINGLE-PAGE INVOICE DOCUMENT CARD (THE ONLY PART PRINTED & EXPORTED) */}
             {/* ========================================================================= */}
-            <div className="mx-auto max-w-5xl print:max-w-none print:m-0 print:p-0 print:w-full print:bg-white">
+            <div className="mx-auto max-w-5xl print:hidden print:max-w-none print:m-0 print:p-0 print:w-full print:bg-white">
                 <Card ref={invoiceRef} className="document-print-root overflow-hidden rounded-3xl border border-border/80 bg-card shadow-sm print:shadow-none print:border-none print:rounded-none print:m-0 print:p-0 print:w-full print:bg-white">
                     {/* Letterhead Header */}
                     <CardHeader className="p-5 sm:p-7 border-b border-border/70 bg-muted/20 print:p-0 print:pb-4 print:border-b-2 print:border-slate-800 print:bg-transparent">
@@ -657,6 +693,40 @@ const InvoiceView = () => {
                         </CardFooter>
                     )}
                 </Card>
+            </div>
+
+            {/* ========================================================================= */}
+            {/* CETAK v5 "Premium Navy" — satu-satunya bagian yang dicetak (window.print) */}
+            {/* Tampilan layar di atas tidak berubah; blok ini hidden di layar.            */}
+            {/* ========================================================================= */}
+            <div className="mx-auto max-w-5xl">
+                <PrintDocument
+                    kind="invoice"
+                    docLabel="INVOICE"
+                    title="Faktur Tagihan"
+                    subtitle="Tagihan resmi perangkat & layanan instalasi"
+                    status={invoice.status}
+                    docNumber={invoice.invoice_number}
+                    dateText={safeFormat(invoice.invoice_date, 'd MMMM yyyy')}
+                    thirdMetaLabel="Jatuh Tempo"
+                    thirdMetaValue={invoice.due_date ? safeFormat(invoice.due_date, 'd MMMM yyyy') : '-'}
+                    toClient={invoice.to_client}
+                    toAddress={invoice.to_address}
+                    toPhone={invoice.to_phone || invoice.clients?.phone}
+                    items={invoice.invoice_items}
+                    subtotal={subtotal}
+                    discount={discountAmount}
+                    tax={taxAmount}
+                    extraTotals={downPaymentAmount > 0 ? [{ label: 'DP Dibayar', value: downPaymentAmount, tone: 'green' as const }] : []}
+                    totalLabel="SISA TAGIHAN"
+                    totalValue={printRemaining}
+                    terbilangText={terbilangCapitalized(printRemaining)}
+                    terms={printTerms}
+                    portalUrl={portalUrl}
+                    signatureImg={profile?.signature_url || DEFAULT_OWNER_SIGNATURE}
+                    fromCompany={invoice.from_company || 'Borneo Etam CCTV & Komputer Kasir'}
+                    dateLine={`Samarinda, ${safeFormat(invoice.invoice_date, 'd MMMM yyyy')}`}
+                />
             </div>
 
             {/* ========================================================================= */}
@@ -866,7 +936,10 @@ const InvoiceView = () => {
             </div>
 
             {/* ========================================================================= */}
-            {/* CRISP CORPORATE PRINT STYLES - 1 SINGLE CLEAN PAGE */}
+            {/* PRINT STYLES — halaman ini hanya mencetak <PrintDocument> (v5).           */}
+            {/* Aturan blanket pemutih lama DIHAPUS: warna navy/emas v5 diatur di          */}
+            {/* src/globals.css (@media print, .print-doc-v5). Kartu layar disembunyikan */}
+            {/* saat print lewat class print:hidden di wrapper-nya.                        */}
             {/* ========================================================================= */}
             <style>{`
                 @media print {
@@ -875,40 +948,14 @@ const InvoiceView = () => {
                         margin: 6mm;
                     }
                     *, *::before, *::after {
-                        background-image: none !important;
-                        box-shadow: none !important;
-                        text-shadow: none !important;
                         -webkit-print-color-adjust: exact !important;
                         print-color-adjust: exact !important;
-                    }
-                    html, body, #root, #root *, .min-h-screen, .min-h-screen * {
-                        background-color: #ffffff !important;
-                        background: #ffffff !important;
-                        background-image: none !important;
-                        color: #0f172a !important;
                     }
                     body {
                         margin: 0 !important;
                         padding: 0 !important;
                         width: 100% !important;
                         min-height: auto !important;
-                    }
-                    .min-h-screen {
-                        padding: 0 !important;
-                        margin: 0 !important;
-                        min-height: auto !important;
-                    }
-                    .document-print-root {
-                        width: 100% !important;
-                        max-width: 100% !important;
-                        margin: 0 !important;
-                        padding: 0 !important;
-                        border: none !important;
-                        box-shadow: none !important;
-                        background-color: #ffffff !important;
-                        color: #0f172a !important;
-                        page-break-inside: avoid !important;
-                        break-inside: avoid !important;
                     }
                     .print\\:hidden, .no-pdf {
                         display: none !important;

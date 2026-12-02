@@ -406,3 +406,541 @@
   font-weight: 800 !important;
 }
 
+
+/* ========================================================================= */
+/* CETAK DOKUMEN v5 "Premium Navy" — hasil print penawaran & faktur          */
+/* Dipakai oleh <PrintDocument> (src/components/print/PrintDocument.tsx).     */
+/* Selektor memakai prefix `#root .print-doc-v5` supaya menang atas aturan   */
+/* print global di atas yang memaksa background putih + teks slate-900       */
+/* (aturan itu memakai !important; selektor di sini lebih spesifik).         */
+/* ========================================================================= */
+@media print {
+  #root .print-doc-v5 {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    font-size: 9pt !important;
+    line-height: 1.35 !important;
+    text-align: left !important;
+  }
+
+  #root .print-doc-v5 * {
+    box-sizing: border-box !important;
+  }
+
+  /* Netralkan background putih paksa dari aturan print global untuk SEMUA
+     turunan dokumen ini (aturan itu memakai !important di `#root *`).
+     Aturan ini (1,1,0) kalah terhadap aturan latar spesifik di bawah (1,2,0),
+     jadi blok navy/biru/emas tetap berwarna, sisanya transparan (putih halaman). */
+  #root .print-doc-v5,
+  #root .print-doc-v5 * {
+    background-color: transparent !important;
+  }
+
+  /* --- 1. Header navy + garis emas --- */
+  #root .print-doc-v5 .pd-header {
+    position: relative !important;
+    overflow: hidden !important;
+    background-color: #0a192f !important;
+    color: #ffffff !important;
+    padding: 4mm 5mm 3.5mm !important;
+  }
+
+  /* Semua teks di header putih (aturan blanket memberi warna gelap ke tiap
+     elemen; selektor ini (1,2,0) menang, lalu aturan spesifik di bawah yang
+     muncul lebih belakangan menimpa label/tagline/kota). */
+  #root .print-doc-v5 .pd-header * {
+    color: #ffffff !important;
+  }
+
+  #root .print-doc-v5 .pd-deco {
+    position: absolute !important;
+    border: 0.6mm solid #172f55 !important;
+    border-radius: 50% !important;
+    pointer-events: none !important;
+  }
+
+  #root .print-doc-v5 .pd-deco-a {
+    width: 52mm !important;
+    height: 52mm !important;
+    top: -30mm !important;
+    right: -6mm !important;
+  }
+
+  #root .print-doc-v5 .pd-deco-b {
+    width: 38mm !important;
+    height: 38mm !important;
+    top: -23mm !important;
+    right: 1mm !important;
+  }
+
+  #root .print-doc-v5 .pd-header-inner {
+    position: relative !important;
+    z-index: 1 !important;
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: flex-start !important;
+    gap: 4mm !important;
+  }
+
+  #root .print-doc-v5 .pd-gold-label {
+    color: #b08d3f !important;
+    font-size: 7.5pt !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.12em !important;
+    text-transform: uppercase !important;
+  }
+
+  #root .print-doc-v5 .pd-brand {
+    color: #ffffff !important;
+    font-size: 22pt !important;
+    font-weight: 800 !important;
+    line-height: 1.1 !important;
+    letter-spacing: 0.01em !important;
+    margin-top: 1mm !important;
+  }
+
+  #root .print-doc-v5 .pd-tagline {
+    color: #bfdbfe !important;
+    font-size: 8pt !important;
+    margin-top: 1mm !important;
+  }
+
+  #root .print-doc-v5 .pd-header-right {
+    text-align: right !important;
+    color: #ffffff !important;
+    font-size: 8pt !important;
+    line-height: 1.55 !important;
+    flex-shrink: 0 !important;
+  }
+
+  #root .print-doc-v5 .pd-header-right .pd-city {
+    color: #94a3b8 !important;
+  }
+
+  #root .print-doc-v5 .pd-gold-bar {
+    height: 1.4mm !important;
+    background-color: #b08d3f !important;
+  }
+
+  /* --- 2. Judul + pill status --- */
+  #root .print-doc-v5 .pd-title-row {
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: flex-start !important;
+    gap: 4mm !important;
+    margin-top: 4mm !important;
+  }
+
+  #root .print-doc-v5 .pd-doc-label {
+    color: #b08d3f !important;
+    font-size: 8pt !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.35em !important;
+  }
+
+  #root .print-doc-v5 .pd-doc-title {
+    color: #0a192f !important;
+    font-size: 18pt !important;
+    font-weight: 800 !important;
+    line-height: 1.15 !important;
+    margin-top: 1mm !important;
+  }
+
+  #root .print-doc-v5 .pd-doc-sub {
+    color: #64748b !important;
+    font-size: 8.5pt !important;
+    margin-top: 1mm !important;
+  }
+
+  #root .print-doc-v5 .pd-title-right {
+    text-align: right !important;
+    flex-shrink: 0 !important;
+  }
+
+  #root .print-doc-v5 .pd-pill {
+    display: inline-block !important;
+    background-color: #1d4ed8 !important;
+    color: #ffffff !important;
+    font-size: 8.5pt !important;
+    font-weight: 700 !important;
+    text-transform: uppercase !important;
+    letter-spacing: 0.05em !important;
+    padding: 1.8mm 5mm !important;
+    border-radius: 999px !important;
+  }
+
+  #root .print-doc-v5 .pd-doc-no {
+    color: #64748b !important;
+    font-size: 8.5pt !important;
+    text-align: right !important;
+    margin-top: 2mm !important;
+  }
+
+  /* --- 3. Kartu info --- */
+  #root .print-doc-v5 .pd-info-grid {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 2mm !important;
+    margin-top: 4mm !important;
+  }
+
+  #root .print-doc-v5 .pd-info-card {
+    position: relative !important;
+    background-color: #f8fafc !important;
+    border: 0.3mm solid #e2e8f0 !important;
+    border-radius: 2.5mm !important;
+    padding: 3mm 4mm 3mm 5.5mm !important;
+    overflow: hidden !important;
+  }
+
+  #root .print-doc-v5 .pd-accent {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    bottom: 0 !important;
+    width: 1.6mm !important;
+  }
+
+  #root .print-doc-v5 .pd-accent-blue {
+    background-color: #1d4ed8 !important;
+  }
+
+  #root .print-doc-v5 .pd-accent-navy {
+    background-color: #0a192f !important;
+  }
+
+  #root .print-doc-v5 .pd-info-label {
+    color: #64748b !important;
+    font-size: 7pt !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.08em !important;
+    text-transform: uppercase !important;
+  }
+
+  #root .print-doc-v5 .pd-client-name {
+    color: #0f172a !important;
+    font-size: 11.5pt !important;
+    font-weight: 800 !important;
+    line-height: 1.2 !important;
+    margin-top: 1mm !important;
+  }
+
+  #root .print-doc-v5 .pd-info-line {
+    color: #64748b !important;
+    font-size: 8.5pt !important;
+    margin-top: 0.8mm !important;
+  }
+
+  #root .print-doc-v5 .pd-meta-row {
+    display: flex !important;
+    justify-content: space-between !important;
+    gap: 3mm !important;
+    font-size: 8.5pt !important;
+    margin-top: 1.5mm !important;
+  }
+
+  #root .print-doc-v5 .pd-meta-row .pd-k {
+    color: #64748b !important;
+  }
+
+  #root .print-doc-v5 .pd-meta-row .pd-v {
+    color: #0f172a !important;
+    font-weight: 700 !important;
+    text-align: right !important;
+  }
+
+  /* --- 4. Tabel item --- */
+  #root .print-doc-v5 .pd-table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    margin-top: 4mm !important;
+  }
+
+  #root .print-doc-v5 .pd-table th {
+    background-color: #0a192f !important;
+    color: #ffffff !important;
+    font-size: 8.5pt !important;
+    font-weight: 700 !important;
+    text-align: left !important;
+    padding: 2.2mm 3mm !important;
+  }
+
+  #root .print-doc-v5 .pd-table th.pd-c,
+  #root .print-doc-v5 .pd-table td.pd-c {
+    text-align: center !important;
+  }
+
+  #root .print-doc-v5 .pd-table th.pd-r,
+  #root .print-doc-v5 .pd-table td.pd-r {
+    text-align: right !important;
+  }
+
+  #root .print-doc-v5 .pd-table tr.pd-cat td {
+    background-color: #eff6ff !important;
+    color: #1d4ed8 !important;
+    font-weight: 700 !important;
+    font-size: 8.5pt !important;
+    padding: 1.8mm 3mm !important;
+    border-left: 1.6mm solid #1d4ed8 !important;
+  }
+
+  #root .print-doc-v5 .pd-table td {
+    font-size: 9pt !important;
+    padding: 2.2mm 3mm !important;
+    border-bottom: 0.25mm solid #e2e8f0 !important;
+    vertical-align: middle !important;
+    color: #0f172a !important;
+  }
+
+  #root .print-doc-v5 .pd-table td.pd-no {
+    color: #64748b !important;
+  }
+
+  #root .print-doc-v5 .pd-table td.pd-desc {
+    color: #0f172a !important;
+    font-weight: 700 !important;
+  }
+
+  #root .print-doc-v5 .pd-table td.pd-qty,
+  #root .print-doc-v5 .pd-table td.pd-price {
+    color: #64748b !important;
+  }
+
+  #root .print-doc-v5 .pd-table td.pd-amt {
+    color: #0f172a !important;
+    font-weight: 700 !important;
+  }
+
+  /* --- 5. Total --- */
+  #root .print-doc-v5 .pd-totals {
+    margin-top: 3mm !important;
+    margin-left: auto !important;
+    width: 80mm !important;
+  }
+
+  #root .print-doc-v5 .pd-trow {
+    display: flex !important;
+    justify-content: space-between !important;
+    gap: 3mm !important;
+    font-size: 9pt !important;
+    color: #64748b !important;
+    padding: 1mm 0 !important;
+  }
+
+  #root .print-doc-v5 .pd-trow .pd-tv {
+    color: #0f172a !important;
+    font-weight: 600 !important;
+    text-align: right !important;
+  }
+
+  #root .print-doc-v5 .pd-trow-green .pd-tv {
+    color: #16a34a !important;
+    font-weight: 700 !important;
+  }
+
+  #root .print-doc-v5 .pd-tdiv {
+    border-top: 0.7mm solid #0a192f !important;
+    margin: 1.5mm 0 !important;
+  }
+
+  #root .print-doc-v5 .pd-total-box {
+    background-color: #0a192f !important;
+    border-radius: 2mm !important;
+    border-left: 1.8mm solid #b08d3f !important;
+    padding: 3mm 4mm !important;
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: center !important;
+    gap: 3mm !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  #root .print-doc-v5 .pd-total-label {
+    color: #ffffff !important;
+    font-size: 10pt !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.05em !important;
+  }
+
+  #root .print-doc-v5 .pd-total-value {
+    color: #ffffff !important;
+    font-size: 13pt !important;
+    font-weight: 800 !important;
+    text-align: right !important;
+  }
+
+  #root .print-doc-v5 .pd-terbilang {
+    color: #64748b !important;
+    font-size: 8.5pt !important;
+    font-style: italic !important;
+    margin-top: 2.5mm !important;
+  }
+
+  /* --- 6. Pembayaran + syarat --- */
+  #root .print-doc-v5 .pd-mid-grid {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 2mm !important;
+    margin-top: 3mm !important;
+  }
+
+  #root .print-doc-v5 .pd-pay-card {
+    background-color: #f8fafc !important;
+    border: 0.3mm solid #e2e8f0 !important;
+    border-radius: 2.5mm !important;
+    padding: 3mm 4mm !important;
+  }
+
+  #root .print-doc-v5 .pd-pay-label {
+    color: #64748b !important;
+    font-size: 7pt !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.08em !important;
+    text-transform: uppercase !important;
+  }
+
+  #root .print-doc-v5 .pd-bank {
+    color: #1d4ed8 !important;
+    font-size: 9pt !important;
+    font-weight: 700 !important;
+    margin-top: 1.5mm !important;
+  }
+
+  #root .print-doc-v5 .pd-acc {
+    color: #0f172a !important;
+    font-size: 13pt !important;
+    font-weight: 800 !important;
+    letter-spacing: 0.02em !important;
+    margin-top: 0.5mm !important;
+  }
+
+  #root .print-doc-v5 .pd-acc-name {
+    color: #64748b !important;
+    font-size: 8.5pt !important;
+    margin-top: 1mm !important;
+  }
+
+  #root .print-doc-v5 .pd-badge {
+    display: inline-block !important;
+    background-color: #eff6ff !important;
+    border: 0.3mm solid #bfdbfe !important;
+    color: #1e40af !important;
+    font-size: 7.5pt !important;
+    font-weight: 700 !important;
+    border-radius: 2mm !important;
+    padding: 1.5mm 2.5mm !important;
+    margin-top: 2mm !important;
+  }
+
+  #root .print-doc-v5 .pd-terms {
+    list-style: none !important;
+    margin: 1.5mm 0 0 !important;
+    padding: 0 !important;
+    font-size: 8.5pt !important;
+    color: #0f172a !important;
+    line-height: 1.45 !important;
+  }
+
+  #root .print-doc-v5 .pd-terms li {
+    display: flex !important;
+    gap: 1.5mm !important;
+    margin-top: 1.2mm !important;
+  }
+
+  #root .print-doc-v5 .pd-terms .pd-n {
+    color: #1d4ed8 !important;
+    font-weight: 700 !important;
+    flex-shrink: 0 !important;
+  }
+
+  /* --- 7. QR + tanda tangan --- */
+  #root .print-doc-v5 .pd-bottom {
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: flex-start !important;
+    gap: 4mm !important;
+    margin-top: 4mm !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  #root .print-doc-v5 .pd-qr {
+    border: 0.3mm solid #e2e8f0 !important;
+    border-radius: 2mm !important;
+    padding: 2mm !important;
+    background-color: #ffffff !important;
+    text-align: center !important;
+    flex-shrink: 0 !important;
+  }
+
+  #root .print-doc-v5 .pd-qr svg {
+    display: block !important;
+  }
+
+  #root .print-doc-v5 .pd-qr-caption {
+    color: #64748b !important;
+    font-size: 7pt !important;
+    margin-top: 1mm !important;
+    text-align: center !important;
+  }
+
+  #root .print-doc-v5 .pd-sign {
+    width: 62mm !important;
+    flex-shrink: 0 !important;
+    font-size: 8.5pt !important;
+    color: #64748b !important;
+    line-height: 1.5 !important;
+  }
+
+  #root .print-doc-v5 .pd-sign-company {
+    color: #0f172a !important;
+    font-size: 9pt !important;
+    font-weight: 700 !important;
+  }
+
+  #root .print-doc-v5 .pd-sign-img {
+    height: 10mm !important;
+    margin-top: 1mm !important;
+    object-fit: contain !important;
+    display: block !important;
+  }
+
+  #root .print-doc-v5 .pd-sign-spacer {
+    height: 11mm !important;
+  }
+
+  #root .print-doc-v5 .pd-sign-line {
+    border-top: 0.4mm solid #e2e8f0 !important;
+    margin-top: 1mm !important;
+    padding-top: 1mm !important;
+  }
+
+  #root .print-doc-v5 .pd-sign-name {
+    color: #0f172a !important;
+    font-size: 9.5pt !important;
+    font-weight: 700 !important;
+  }
+
+  #root .print-doc-v5 .pd-sign-role {
+    color: #64748b !important;
+    font-size: 8pt !important;
+  }
+
+  /* --- 8. Footer --- */
+  #root .print-doc-v5 .pd-footer {
+    border-top: 0.4mm solid #e2e8f0 !important;
+    margin-top: 4mm !important;
+    padding-top: 2mm !important;
+    display: flex !important;
+    justify-content: space-between !important;
+    gap: 4mm !important;
+    color: #64748b !important;
+    font-size: 7.5pt !important;
+  }
+}

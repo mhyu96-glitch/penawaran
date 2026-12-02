@@ -41,6 +41,9 @@ import { generatePdf } from '@/utils/pdfGenerator';
 import { convertQuoteToInvoice } from '@/utils/quoteToInvoice';
 import { isUniqueViolation, generateInvoiceNumber, MAX_NUMBER_RETRIES } from '@/utils/documentNumbers';
 import { DocumentItemsTable } from '@/components/DocumentItemsTable';
+import { PrintDocument } from '@/components/print/PrintDocument';
+import { terbilangCapitalized } from '@/utils/terbilang';
+import { DEFAULT_OWNER_SIGNATURE } from '@/utils/signature';
 import ProfitAnalysisCard from '@/components/ProfitAnalysisCard';
 import DocumentTimeline from '@/components/DocumentTimeline';
 import SendDocumentDialog from '@/components/SendDocumentDialog';
@@ -111,6 +114,8 @@ const QuoteView = () => {
   const [isGeneratingPDF, setIsGeneratingPDF] = useState(false);
   const [isCreatingInvoice, setIsCreatingInvoice] = useState(false);
   const [isSendDialogOpen, setIsSendDialogOpen] = useState(false);
+  // URL portal klien untuk QR di cetak (diisi dari clients.access_key).
+  const [portalUrl, setPortalUrl] = useState('https://borneoetam.online');
   
   // Dialog Buat Faktur & DP States
   const [isCreateInvoiceDialogOpen, setIsCreateInvoiceDialogOpen] = useState(false);
@@ -142,6 +147,21 @@ const QuoteView = () => {
           .eq('id', data.user_id)
           .single();
         setProfile(profileData);
+        // QR cetak -> portal klien (bukan homepage). access_key dibaca dari
+        // tabel clients; kalau gagal/tidak ada, fallback ke homepage.
+        if (data.client_id) {
+          try {
+            const { data: clientRow } = await supabase.from('clients')
+              .select('access_key')
+              .eq('id', data.client_id)
+              .single();
+            if (clientRow?.access_key) {
+              setPortalUrl(`https://borneoetam.online/portal/${clientRow.access_key}`);
+            }
+          } catch {
+            // fallback: portalUrl tetap homepage
+          }
+        }
       }
       setLoading(false);
     };
@@ -163,6 +183,16 @@ const QuoteView = () => {
   const total = useMemo(() => calculateTotal(subtotal, discountAmount, taxAmount), [subtotal, discountAmount, taxAmount]);
 
   const cleanTerms = useMemo(() => getCleanTerms(quote?.terms), [quote?.terms]);
+
+  // Syarat untuk cetak v5: pecah per baris, buang nomor urut yang sudah ada
+  // (PrintDocument memberi nomor sendiri). Kosong -> syarat bawaan di PrintDocument.
+  const printTerms = useMemo(() => {
+    if (!cleanTerms) return [] as string[];
+    return cleanTerms
+      .split('\n')
+      .map((t) => t.replace(/^\s*\d+[.)]\s*/, '').trim())
+      .filter(Boolean);
+  }, [cleanTerms]);
 
   const handleOpenCreateInvoiceDialog = () => {
     const defaultDp = Math.round(total * 0.5);
@@ -684,7 +714,7 @@ const QuoteView = () => {
       {/* ========================================================================= */}
       {/* MAIN SINGLE-PAGE QUOTATION DOCUMENT CARD (THE ONLY PART PRINTED & EXPORTED) */}
       {/* ========================================================================= */}
-      <div className="mx-auto max-w-5xl print:max-w-none print:m-0 print:p-0 print:w-full print:bg-white">
+      <div className="mx-auto max-w-5xl print:hidden print:max-w-none print:m-0 print:p-0 print:w-full print:bg-white">
         <Card ref={quoteRef} className="document-print-root overflow-hidden rounded-3xl border border-border/80 bg-card shadow-sm print:shadow-none print:border-none print:rounded-none print:m-0 print:p-0 print:w-full print:bg-white">
           {/* Letterhead Header */}
           <CardHeader className="p-5 sm:p-7 border-b border-border/70 bg-muted/20 print:p-0 print:pb-4 print:border-b-2 print:border-slate-800 print:bg-transparent">
@@ -886,6 +916,39 @@ const QuoteView = () => {
       </div>
 
       {/* ========================================================================= */}
+      {/* CETAK v5 "Premium Navy" — satu-satunya bagian yang dicetak (window.print) */}
+      {/* Tampilan layar di atas tidak berubah; blok ini hidden di layar.            */}
+      {/* ========================================================================= */}
+      <div className="mx-auto max-w-5xl">
+        <PrintDocument
+          kind="quote"
+          docLabel="QUOTATION"
+          title="Surat Penawaran Harga"
+          subtitle="Penawaran resmi perangkat & layanan instalasi"
+          status={quote.status}
+          docNumber={quote.quote_number}
+          dateText={safeFormat(quote.quote_date || (quote as any).created_at, 'd MMMM yyyy')}
+          thirdMetaLabel="Masa Berlaku"
+          thirdMetaValue="14 Hari Kalender"
+          toClient={quote.to_client}
+          toAddress={quote.to_address}
+          toPhone={quote.to_phone || quote.clients?.phone}
+          items={quote.quote_items}
+          subtotal={subtotal}
+          discount={discountAmount}
+          tax={taxAmount}
+          totalLabel="TOTAL"
+          totalValue={total}
+          terbilangText={terbilangCapitalized(total)}
+          terms={printTerms}
+          portalUrl={portalUrl}
+          signatureImg={DEFAULT_OWNER_SIGNATURE}
+          fromCompany={quote.from_company || 'Borneo Etam CCTV & Komputer Kasir'}
+          dateLine={`Samarinda, ${safeFormat(quote.quote_date || (quote as any).created_at, 'd MMMM yyyy')}`}
+        />
+      </div>
+
+      {/* ========================================================================= */}
       {/* BOTTOM SECTION: PROFIT ANALYSIS & DOCUMENT TIMELINE (EXCLUDED FROM PRINT/PDF) */}
       {/* ========================================================================= */}
       <div className="mx-auto max-w-5xl space-y-6 pt-2 print:hidden no-pdf">
@@ -916,7 +979,10 @@ const QuoteView = () => {
       </div>
 
       {/* ========================================================================= */}
-      {/* CRISP CORPORATE PRINT STYLES - 1 SINGLE CLEAN PAGE */}
+      {/* PRINT STYLES — halaman ini hanya mencetak <PrintDocument> (v5).           */}
+      {/* Aturan blanket pemutih lama DIHAPUS: warna navy/emas v5 diatur di          */}
+      {/* src/globals.css (@media print, .print-doc-v5). Kartu layar disembunyikan */}
+      {/* saat print lewat class print:hidden di wrapper-nya.                        */}
       {/* ========================================================================= */}
       <style>{`
         @media print {
@@ -925,17 +991,8 @@ const QuoteView = () => {
             margin: 6mm;
           }
           *, *::before, *::after {
-            background-image: none !important;
-            box-shadow: none !important;
-            text-shadow: none !important;
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
-          }
-          html, body, #root, #root *, .min-h-screen, .min-h-screen * {
-            background-color: #ffffff !important;
-            background: #ffffff !important;
-            background-image: none !important;
-            color: #0f172a !important;
           }
           body {
             margin: 0 !important;
@@ -943,22 +1000,8 @@ const QuoteView = () => {
             width: 100% !important;
             min-height: auto !important;
           }
-          .min-h-screen {
-            padding: 0 !important;
-            margin: 0 !important;
-            min-height: auto !important;
-          }
-          .document-print-root {
-            width: 100% !important;
-            max-width: 100% !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            border: none !important;
-            box-shadow: none !important;
-            background-color: #ffffff !important;
-            color: #0f172a !important;
-            page-break-inside: avoid !important;
-            break-inside: avoid !important;
+          .print\\:hidden, .no-pdf {
+            display: none !important;
           }
         }
       `}</style>
