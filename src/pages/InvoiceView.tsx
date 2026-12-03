@@ -29,13 +29,13 @@ import {
     DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { formatCurrency, safeFormat, calculateBillableSubtotal, calculateTotal, calculateItemTotal, getStatusVariant, cn, getCleanTerms } from '@/lib/utils';
+import { formatCurrency, safeFormat, calculateBillableSubtotal, calculateTotal, calculateItemTotal, getStatusVariant, cn, getCleanTerms, toLocalDateString } from '@/lib/utils';
 import { generatePdf } from '@/utils/pdfGenerator';
 import { DocumentItemsTable } from '@/components/DocumentItemsTable';
 import { PrintDocument } from '@/components/print/PrintDocument';
 import { terbilangCapitalized } from '@/utils/terbilang';
 import { DEFAULT_OWNER_SIGNATURE } from '@/utils/signature';
-import { isDownPaymentNote, effectiveDownPayment } from '@/utils/invoicePayments';
+import { splitSettledPayments, computeTotalPaid } from '@/utils/invoicePayments';
 import ProfitAnalysisCard from '@/components/ProfitAnalysisCard';
 import DocumentTimeline from '@/components/DocumentTimeline';
 import SendDocumentDialog from '@/components/SendDocumentDialog';
@@ -209,8 +209,10 @@ const InvoiceView = () => {
         } else {
             showSuccess('Pembayaran berhasil dihapus.');
             if (id) {
-                const { data: remainingPayments } = await supabase.from('payments').select('amount').eq('invoice_id', id).eq('status', 'Lunas');
-                const newTotalPaid = remainingPayments?.reduce((sum, p) => sum + p.amount, 0) || 0;
+                // K-11/K-6: hitung ulang dengan helper (Number-safe + DP tanpa
+                // hitung ganda) — jangan pakai reduce mentah atas p.amount.
+                const { data: remainingPayments } = await supabase.from('payments').select('amount, status, notes').eq('invoice_id', id).eq('status', 'Lunas');
+                const newTotalPaid = computeTotalPaid(remainingPayments ?? [], Number(invoice?.down_payment_amount) || 0);
                 if (newTotalPaid < total && invoice?.status === 'Lunas') {
                     await supabase.from('invoices').update({ status: 'Terkirim' }).eq('id', id);
                 }
@@ -269,7 +271,7 @@ const InvoiceView = () => {
                 user_id: invoice.user_id,
                 invoice_number: newInvoiceNumber,
                 status: 'Draf',
-                invoice_date: new Date().toISOString(),
+                invoice_date: toLocalDateString(new Date()), // K-19: kolom date — string lokal
                 due_date: invoice.due_date || null,
                 title: invoice.title ? `${invoice.title} (Salinan)` : `Salinan Faktur #${invoice.invoice_number}`,
                 view_count: 0,
@@ -329,8 +331,13 @@ const InvoiceView = () => {
     const discountAmount = useMemo(() => invoice?.discount_amount || 0, [invoice]);
     const taxAmount = useMemo(() => invoice?.tax_amount || 0, [invoice]);
     const total = useMemo(() => calculateTotal(subtotal, discountAmount, taxAmount), [subtotal, discountAmount, taxAmount]);
-    const settledPayments = useMemo(
-        () => payments.filter(p => p.status === 'Lunas').reduce((acc, p) => acc + p.amount, 0),
+    // K-11: penjumlahan pembayaran WAJIB lewat helper — reduce mentah atas
+    // p.amount bisa concat string numeric ("5000000"+"5000000") dan bikin
+    // balanceDue 0 / faktur salah jadi Lunas. settledPayments dipakai juga
+    // untuk tampilan "Jumlah yang Diterima" (hanya baris Lunas, tanpa DP
+    // yang belum tercatat sebagai pembayaran).
+    const { settledTotal: settledPayments } = useMemo(
+        () => splitSettledPayments(payments),
         [payments]
     );
     // K10: DP ikut dihitung sebagai sudah dibayar — sama seperti rumus
@@ -340,17 +347,8 @@ const InvoiceView = () => {
     // K12: pembayaran yang catatannya "Uang Muka (DP ...)" ADALAH penerimaan
     // DP itu sendiri — menjumlahkannya dengan down_payment_amount menghitung
     // ganda (INV-2026-272: settled 10jt + DP 10jt = 20jt, sisa jadi 4jt
-    // padahal 14jt). Kurangi DP yang sudah tercatat sebagai pembayaran dari
-    // down_payment_amount; DP yang belum tercatat tetap dihitung (perilaku K10).
-    const dpPayments = useMemo(
-        () => payments.filter(p => p.status === 'Lunas' && isDownPaymentNote(p.notes)).reduce((acc, p) => acc + p.amount, 0),
-        [payments]
-    );
-    const effectiveDownPaymentAmount = useMemo(
-        () => effectiveDownPayment(downPaymentAmount, dpPayments),
-        [downPaymentAmount, dpPayments]
-    );
-    const totalPaid = useMemo(() => settledPayments + effectiveDownPaymentAmount, [settledPayments, effectiveDownPaymentAmount]);
+    // padahal 14jt). Helper computeTotalPaid sudah menangani ini.
+    const totalPaid = useMemo(() => computeTotalPaid(payments, downPaymentAmount), [payments, downPaymentAmount]);
     const balanceDue = useMemo(() => Math.max(0, total - totalPaid), [total, totalPaid]);
 
     const cleanTerms = useMemo(() => getCleanTerms(invoice?.terms), [invoice?.terms]);

@@ -26,7 +26,7 @@ import { showError, showSuccess } from '@/utils/toast';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { safeFormat, formatCurrency, cn } from '@/lib/utils';
-import { convertQuoteToInvoice } from '@/utils/quoteToInvoice';
+import { convertQuoteToInvoice, canAcceptQuote } from '@/utils/quoteToInvoice';
 
 type QuoteItem = {
   quantity: number;
@@ -101,6 +101,12 @@ const QuoteListSimple = () => {
 
   const handleAcceptQuote = async (quote: Quote) => {
     if (!user) return;
+    // K-4: hanya penawaran Terkirim yang boleh ditandai Diterima. Draf /
+    // Ditolak / Kedaluwarsa tidak bisa dihidupkan lagi dari daftar.
+    if (!canAcceptQuote(quote.status)) {
+      showError(`Penawaran berstatus ${quote.status || 'tidak diketahui'} tidak dapat ditandai Diterima. Hanya penawaran Terkirim yang dapat diterima.`);
+      return;
+    }
     try {
       const result = await convertQuoteToInvoice({
         quoteId: quote.id,
@@ -628,7 +634,8 @@ const QuoteListSimple = () => {
 
                         {/* Quick Action Buttons */}
                         <div className="flex items-center gap-1 flex-wrap justify-end">
-                          {quote.status?.toLowerCase() !== 'diterima' && quote.status?.toLowerCase() !== 'accepted' && (
+                          {/* K-4: tombol Terima HANYA untuk penawaran Terkirim */}
+                          {canAcceptQuote(quote.status) && (
                             <Button 
                               variant="ghost" 
                               size="sm" 
@@ -809,8 +816,8 @@ const QuoteListSimple = () => {
                           {/* Aksi (100% Utuh di Dalam Kartu Tanpa Terpotong) */}
                           <TableCell className="px-3.5 py-3 text-right whitespace-nowrap">
                             <div className="inline-flex items-center justify-end gap-1 flex-nowrap whitespace-nowrap">
-                              {/* Tombol Terima Penawaran jika belum diterima */}
-                              {quote.status?.toLowerCase() !== 'diterima' && quote.status?.toLowerCase() !== 'accepted' && (
+                              {/* K-4: Tombol Terima Penawaran HANYA bila Terkirim */}
+                              {canAcceptQuote(quote.status) && (
                                 <Button 
                                   variant="ghost" 
                                   size="sm" 

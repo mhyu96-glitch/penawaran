@@ -7,7 +7,8 @@ import {
   Search, Filter, CheckCircle, AlertTriangle, Clock, X
 } from 'lucide-react';
 import { showError, showSuccess } from '@/utils/toast';
-import { safeFormat, formatCurrency, calculateSubtotal, calculateTotal, isDateBeforeToday } from '@/lib/utils';
+import { safeFormat, formatCurrency, calculateSubtotal, calculateTotal, isDateBeforeToday, toLocalDateString } from '@/lib/utils';
+import { computeBalanceDue } from '@/utils/invoicePayments';
 import { differenceInDays } from 'date-fns';
 
 // Glass Components
@@ -62,6 +63,7 @@ type Invoice = {
   invoice_items: { quantity: number; unit_price: number; }[];
   discount_amount: number;
   tax_amount: number;
+  down_payment_amount?: number;
 };
 
 const InvoiceListGlass = () => {
@@ -98,7 +100,7 @@ const InvoiceListGlass = () => {
     try {
       const { data, error } = await supabase
         .from('invoices')
-        .select('id, invoice_number, to_client, invoice_date, due_date, created_at, status, invoice_items(quantity, unit_price), discount_amount, tax_amount')
+        .select('id, invoice_number, to_client, invoice_date, due_date, created_at, status, invoice_items(quantity, unit_price), discount_amount, tax_amount, down_payment_amount')
         .eq('user_id', user.id)
         .order('created_at', { ascending: false });
 
@@ -144,6 +146,56 @@ const InvoiceListGlass = () => {
     const invoice = paymentDialog.invoice;
     
     try {
+      // K-9: jumlah pelunasan = SISA tagihan (total - totalPaid via helper,
+      // termasuk DP), bukan total penuh. Bila sisa <= 0 (mis. sudah lunas
+      // via DP), jangan insert baris pembayaran baru — cukup betulkan status.
+      const subtotal = calculateSubtotal(invoice.invoice_items);
+      const total = calculateTotal(subtotal, invoice.discount_amount, invoice.tax_amount);
+      const { data: settled } = await supabase
+        .from('payments')
+        .select('amount, status, notes')
+        .eq('invoice_id', invoice.id)
+        .eq('status', 'Lunas');
+      const remaining = computeBalanceDue(total, settled ?? [], Number(invoice.down_payment_amount) || 0);
+
+      if (remaining <= 0) {
+        const { error: statusError } = await supabase
+          .from('invoices')
+          .update({ status: 'Lunas' })
+          .eq('id', invoice.id);
+        if (statusError) {
+          showError('Gagal mengubah status faktur.');
+          return;
+        }
+        setInvoices(invoices.map(inv =>
+          inv.id === invoice.id ? { ...inv, status: 'Lunas' } : inv
+        ));
+        showSuccess('Faktur sudah lunas — tidak ada sisa tagihan yang perlu dicatat.');
+        setPaymentDialog({ open: false, invoice: null });
+        return;
+      }
+
+      // Insert DULU, baru ubah status bila insert berhasil — supaya status
+      // tidak sudah Lunas padahal baris pembayarannya gagal tersimpan.
+      const { error: paymentError } = await supabase
+        .from('payments')
+        .insert({
+          invoice_id: invoice.id,
+          user_id: user.id,
+          payment_date: toLocalDateString(new Date()), // K-19: kolom date — string lokal
+          payment_method: 'Pelunasan Manual',
+          amount: remaining,
+          amount_paid: remaining,
+          status: 'Lunas',
+          notes: 'Pembayaran pelunasan manual'
+        });
+
+      if (paymentError) {
+        console.error('Payment record error:', paymentError);
+        showError(`Gagal mencatat pelunasan: ${paymentError.message}`);
+        return;
+      }
+
       // Update status to "Lunas"
       const { error: statusError } = await supabase
         .from('invoices')
@@ -151,29 +203,8 @@ const InvoiceListGlass = () => {
         .eq('id', invoice.id);
 
       if (statusError) {
-        showError('Gagal mengubah status faktur.');
+        showError('Pelunasan tercatat, tetapi gagal mengubah status faktur.');
         return;
-      }
-
-      // Calculate total
-      const subtotal = calculateSubtotal(invoice.invoice_items);
-      const total = calculateTotal(subtotal, invoice.discount_amount, invoice.tax_amount);
-
-      // Create payment record
-      const { error: paymentError } = await supabase
-        .from('payments')
-        .insert({
-          invoice_id: invoice.id,
-          user_id: user.id,
-          payment_date: new Date().toISOString(),
-          payment_method: 'Pelunasan Manual',
-          amount: total,
-          status: 'Lunas',
-          notes: 'Pembayaran pelunasan manual'
-        });
-
-      if (paymentError) {
-        console.error('Payment record error:', paymentError);
       }
 
       // Update local state
@@ -238,7 +269,7 @@ const InvoiceListGlass = () => {
         ...cleanInvoiceData,
         user_id: user.id,
         invoice_number: `INV-${year}-${String(nextNumber).padStart(3, '0')}`,
-        invoice_date: new Date().toISOString(),
+        invoice_date: toLocalDateString(new Date()), // K-19: kolom date — string lokal
         due_date: invoiceData.due_date || null,
         title: invoiceData.title ? `${invoiceData.title} (Salinan)` : `Salinan Faktur #${invoiceData.invoice_number}`,
         status: 'Draf',

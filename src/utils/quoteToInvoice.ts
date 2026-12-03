@@ -1,5 +1,9 @@
 import { supabase } from '@/integrations/supabase/client';
 import { isUniqueViolation, generateInvoiceNumber, MAX_NUMBER_RETRIES } from '@/utils/documentNumbers';
+import { toLocalDateString } from '@/lib/utils';
+import { canAcceptQuote, isAcceptedQuoteStatus } from '@/utils/quoteStatus';
+
+export { canAcceptQuote, isAcceptedQuoteStatus } from '@/utils/quoteStatus';
 
 export interface ConvertQuoteToInvoiceOptions {
   quoteId: string;
@@ -32,6 +36,24 @@ export async function convertQuoteToInvoice({
   downPaymentAmount = 0,
 }: ConvertQuoteToInvoiceOptions): Promise<ConvertQuoteToInvoiceResult> {
   try {
+    // K-4: guard status di level util — hanya penawaran Terkirim yang boleh
+    // diubah jadi Diterima / dibuatkan faktur. Penawaran Diterima yang sudah
+    // punya faktur boleh dibuka lagi (idempotent); Draf, Ditolak, dan
+    // Kedaluwarsa ditolak di sini supaya tidak bisa dihidupkan lewat UI
+    // mana pun yang memakai util ini.
+    const { data: quoteStatusRow } = await supabase
+      .from('quotes')
+      .select('status')
+      .eq('id', quoteId)
+      .single();
+    const quoteStatus = quoteStatusRow?.status as string | undefined;
+    if (!canAcceptQuote(quoteStatus) && !isAcceptedQuoteStatus(quoteStatus)) {
+      return {
+        success: false,
+        error: `Penawaran berstatus ${quoteStatus || 'tidak diketahui'} tidak dapat dibuatkan faktur. Hanya penawaran Terkirim yang dapat diterima dan dibuatkan faktur.`,
+      };
+    }
+
     // 1. Check if an invoice already exists for this quote unless duplication is permitted
     if (!allowDuplicate) {
       const { data: existingInvoices } = await supabase
@@ -71,8 +93,8 @@ export async function convertQuoteToInvoice({
           }
         }
 
-        if (autoUpdateStatus) {
-          await supabase.from('quotes').update({ status: 'Diterima' }).eq('id', quoteId);
+        if (autoUpdateStatus && canAcceptQuote(quoteStatus)) {
+          await supabase.from('quotes').update({ status: 'Diterima' }).eq('id', quoteId).in('status', ['Terkirim', 'sent']);
         }
         return {
           success: true,
@@ -135,7 +157,7 @@ export async function convertQuoteToInvoice({
       terms: quote.terms || '',
       status: 'Draf',
       invoice_number: invoiceNumber,
-      invoice_date: new Date().toISOString(),
+      invoice_date: toLocalDateString(new Date()), // K-19: kolom date — string lokal, bukan ISO UTC
       due_date: quote.valid_until || null,
       down_payment_amount: downPaymentAmount || 0,
       attachments: quote.attachments || [],
@@ -218,11 +240,14 @@ export async function convertQuoteToInvoice({
     }
 
     // 6. Automatically mark quote as 'Diterima' if specified
-    if (autoUpdateStatus) {
+    // K-4: hanya dari Terkirim (race guard di DB — bila status sudah berubah,
+    // update ini tidak menyentuh baris apa pun).
+    if (autoUpdateStatus && canAcceptQuote(quoteStatus)) {
       await supabase
         .from('quotes')
         .update({ status: 'Diterima' })
-        .eq('id', quote.id);
+        .eq('id', quote.id)
+        .in('status', ['Terkirim', 'sent']);
     }
 
     return {

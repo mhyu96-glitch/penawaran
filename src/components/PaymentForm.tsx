@@ -13,10 +13,11 @@ import { Label } from '@/components/ui/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Calendar } from '@/components/ui/calendar';
 import { Calendar as CalendarIcon, Sparkles, CheckCircle2 } from 'lucide-react';
-import { cn, safeFormat, formatNumberWithDots, parseDotsToNumber, formatCurrency } from '@/lib/utils';
+import { cn, safeFormat, formatNumberWithDots, parseDotsToNumber, formatCurrency, toLocalDateString } from '@/lib/utils';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/SessionContext';
 import { showError, showSuccess } from '@/utils/toast';
+import { computeTotalPaid, getPaymentAmountError } from '@/utils/invoicePayments';
 
 type PaymentForForm = {
   id: string;
@@ -141,15 +142,28 @@ const PaymentForm = ({
   const remainingDue = Math.max(0, invoiceTotal - numAmount);
 
   const handleSubmit = async () => {
-    if (!user || !amount || !paymentDate) {
+    if (!user || !paymentDate) {
       showError('Jumlah dan tanggal pembayaran tidak boleh kosong.');
+      return;
+    }
+    // K-10: tolak jumlah <= 0 (termasuk string "0" dan negatif seperti
+    // "-5.000") dan jumlah melebihi sisa tagihan. `remainingBalance` dari
+    // InvoiceView sudah net dari semua pembayaran; bila mengedit, jumlah
+    // pembayaran lama ditambahkan kembali ke batas maksimum.
+    const parsedAmount = parseDotsToNumber(amount);
+    const maxPayable = typeof remainingBalance === 'number'
+      ? remainingBalance + (payment ? Number(payment.amount) || 0 : 0)
+      : invoiceTotal;
+    const amountError = getPaymentAmountError(parsedAmount, maxPayable);
+    if (amountError) {
+      showError(amountError);
       return;
     }
     setIsSubmitting(true);
 
     const paymentPayload = {
-      amount: parseFloat(amount),
-      payment_date: paymentDate.toISOString(),
+      amount: parsedAmount,
+      payment_date: toLocalDateString(paymentDate), // K-19: kolom date — string lokal, bukan ISO UTC
       notes,
     };
 
@@ -170,15 +184,25 @@ const PaymentForm = ({
     if (error) {
       showError(`Gagal menyimpan pembayaran: ${error.message}`);
     } else {
-      const { data: payments } = await supabase.from('payments').select('amount').eq('invoice_id', invoiceId).eq('status', 'Lunas');
-      const totalPaid = payments?.reduce((sum, p) => sum + p.amount, 0) || 0;
+      // K-6: status faktur HANYA berubah dengan syarat status awal.
+      // totalPaid memakai helper (termasuk down_payment_amount, tanpa
+      // hitung ganda) supaya faktur Lunas via DP saja tidak jatuh.
+      const [{ data: payments }, { data: invoiceRow }] = await Promise.all([
+        supabase.from('payments').select('amount, status, notes').eq('invoice_id', invoiceId).eq('status', 'Lunas'),
+        supabase.from('invoices').select('status, down_payment_amount').eq('id', invoiceId).single(),
+      ]);
+      const totalPaid = computeTotalPaid(payments ?? [], Number(invoiceRow?.down_payment_amount) || 0);
+      const currentStatus = invoiceRow?.status as string | undefined;
 
       if (totalPaid >= invoiceTotal) {
         await supabase.from('invoices').update({ status: 'Lunas' }).eq('id', invoiceId);
-      } else {
+      } else if (currentStatus === 'Lunas') {
+        // Demotion hanya dari Lunas -> Terkirim (mis. pembayaran diedit
+        // mengecil / dihapus sebagian). Draf tetap Draf, Jatuh Tempo tetap
+        // Jatuh Tempo (biar cron yang urus), Terkirim tetap Terkirim.
         await supabase.from('invoices').update({ status: 'Terkirim' }).eq('id', invoiceId);
       }
-      
+
       showSuccess(`Pembayaran berhasil ${payment ? 'diperbarui' : 'dicatat'}!`);
       onSave();
     }

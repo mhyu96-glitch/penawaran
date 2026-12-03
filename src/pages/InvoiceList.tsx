@@ -43,7 +43,8 @@ import { showError, showSuccess } from '@/utils/toast';
 import { Badge } from '@/components/ui/badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Input } from '@/components/ui/input';
-import { safeFormat, safeFormatDistance, formatCurrency, cn, isDateBeforeToday } from '@/lib/utils';
+import { safeFormat, safeFormatDistance, formatCurrency, cn, isDateBeforeToday, toLocalDateString } from '@/lib/utils';
+import { computeBalanceDue } from '@/utils/invoicePayments';
 
 type InvoiceItem = {
   quantity: number;
@@ -173,39 +174,70 @@ const InvoiceList = () => {
 
   const handlePaymentComplete = async (invoice: Invoice) => {
     try {
-      const { error: statusError } = await supabase
-        .from('invoices')
-        .update({ status: 'Lunas' })
-        .eq('id', invoice.id);
+      // K-9: jumlah pelunasan = SISA tagihan (total - totalPaid via helper,
+      // termasuk DP), bukan total penuh. Bila sisa <= 0 (mis. sudah lunas
+      // via DP), jangan insert baris pembayaran baru — cukup betulkan status.
+      const total = calculateInvoiceTotal(invoice);
+      const { data: settled } = await supabase
+        .from('payments')
+        .select('amount, status, notes')
+        .eq('invoice_id', invoice.id)
+        .eq('status', 'Lunas');
+      const remaining = computeBalanceDue(total, settled ?? [], Number(invoice.down_payment_amount) || 0);
 
-      if (statusError) {
-        showError('Gagal mengubah status faktur.');
+      if (remaining <= 0) {
+        const { error: statusError } = await supabase
+          .from('invoices')
+          .update({ status: 'Lunas' })
+          .eq('id', invoice.id);
+        if (statusError) {
+          showError('Gagal mengubah status faktur.');
+          return;
+        }
+        setInvoices(invoices.map(inv =>
+          inv.id === invoice.id ? { ...inv, status: 'Lunas' } : inv
+        ));
+        showSuccess('Faktur sudah lunas — tidak ada sisa tagihan yang perlu dicatat.');
         return;
       }
 
+      // Insert DULU, baru ubah status bila insert berhasil — supaya status
+      // tidak sudah Lunas padahal baris pembayarannya gagal tersimpan.
       const { error: paymentError } = await supabase
         .from('payments')
         .insert({
           invoice_id: invoice.id,
           user_id: user?.id,
-          payment_date: new Date().toISOString(),
+          payment_date: toLocalDateString(new Date()), // K-19: kolom date — string lokal
           payment_method: 'Pelunasan Manual',
           // K13: status disamakan ke 'Lunas' (sebelumnya 'Completed' yang tidak
           // dihitung InvoiceView/PublicInvoiceView — keduanya memfilter
           // status === 'Lunas'). Kolom amount WAJIB diisi karena InvoiceView
           // menjumlah p.amount; amount_paid dipertahankan untuk laporan yang
           // memakai p.amount ?? p.amount_paid.
-          amount: calculateInvoiceTotal(invoice),
-          amount_paid: calculateInvoiceTotal(invoice),
+          amount: remaining,
+          amount_paid: remaining,
           status: 'Lunas',
           notes: 'Pembayaran pelunasan manual'
         });
 
       if (paymentError) {
         console.error('Payment record error:', paymentError);
+        showError(`Gagal mencatat pelunasan: ${paymentError.message}`);
+        return;
       }
 
-      setInvoices(invoices.map(inv => 
+      const { error: statusError } = await supabase
+        .from('invoices')
+        .update({ status: 'Lunas' })
+        .eq('id', invoice.id);
+
+      if (statusError) {
+        showError('Pelunasan tercatat, tetapi gagal mengubah status faktur.');
+        return;
+      }
+
+      setInvoices(invoices.map(inv =>
         inv.id === invoice.id ? { ...inv, status: 'Lunas' } : inv
       ));
 
@@ -286,7 +318,7 @@ const InvoiceList = () => {
         user_id: user.id,
         invoice_number: newInvoiceNumber,
         status: 'Draf',
-        invoice_date: new Date().toISOString(),
+        invoice_date: toLocalDateString(new Date()), // K-19: kolom date — string lokal
         due_date: originalInvoice.due_date || null,
         title: originalInvoice.title ? `${originalInvoice.title} (Salinan)` : `Salinan Faktur #${originalInvoice.invoice_number}`,
         view_count: 0,

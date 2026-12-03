@@ -57,3 +57,23 @@ export function computeBalanceDue(
 ): number {
   return Math.max(0, (Number(total) || 0) - computeTotalPaid(payments, downPaymentAmount));
 }
+
+/**
+ * Validasi jumlah pembayaran (K-10): harus > 0 dan tidak melebihi sisa
+ * tagihan. Mengembalikan pesan error untuk pengguna, atau null bila valid.
+ * `maxPayable` adalah sisa tagihan sebelum pembayaran ini (bila mengedit
+ * pembayaran lama, panggil dengan sisa + jumlah lama pembayaran itu).
+ */
+export function getPaymentAmountError(amount: number, maxPayable: number): string | null {
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return 'Jumlah pembayaran harus lebih dari Rp0.';
+  }
+  if (amount > maxPayable) {
+    return `Jumlah pembayaran melebihi sisa tagihan (${formatRupiah(maxPayable)}).`;
+  }
+  return null;
+}
+
+function formatRupiah(value: number): string {
+  return `Rp${Math.round(Number(value) || 0).toLocaleString('id-ID')}`;
+}

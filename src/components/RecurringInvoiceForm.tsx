@@ -11,7 +11,7 @@ import { Client } from '@/pages/ClientList';
 import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Calendar as CalendarIcon, Loader2 } from 'lucide-react';
-import { cn, safeFormat, formatNumberWithDots, parseDotsToNumber } from '@/lib/utils';
+import { cn, safeFormat, formatNumberWithDots, parseDotsToNumber, toLocalDateString } from '@/lib/utils';
 import { SearchableClientSelect } from '@/components/SearchableClientSelect';
 
 interface RecurringInvoiceFormProps {
@@ -84,8 +84,8 @@ const RecurringInvoiceForm = ({ isOpen, setIsOpen, onSave }: RecurringInvoiceFor
       user_id: user.id,
       client_id: clientId,
       frequency,
-      start_date: startDate.toISOString(),
-      next_run_date: startDate.toISOString(), // Start immediately or on date
+      start_date: toLocalDateString(startDate), // K-19: kolom date — string lokal, bukan ISO UTC
+      next_run_date: toLocalDateString(startDate), // Start immediately or on date
       status: 'active',
       template_data: templateData
     };

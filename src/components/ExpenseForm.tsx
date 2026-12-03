@@ -7,7 +7,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Calendar } from '@/components/ui/calendar';
 import { Calendar as CalendarIcon, Wrench, Fuel, Utensils, Car, HardHat, DollarSign, Sparkles } from 'lucide-react';
-import { cn, safeFormat, formatNumberWithDots, parseDotsToNumber } from '@/lib/utils';
+import { cn, safeFormat, formatNumberWithDots, parseDotsToNumber, toLocalDateString } from '@/lib/utils';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/SessionContext';
 import { showError, showSuccess } from '@/utils/toast';
@@ -98,7 +98,7 @@ const ExpenseForm = ({ isOpen, setIsOpen, expense, onSave, defaultProjectId }: E
       description,
       amount: parseFloat(amount),
       category,
-      expense_date: expenseDate.toISOString(),
+      expense_date: toLocalDateString(expenseDate), // K-19: kolom date — string lokal, bukan ISO UTC
       notes,
       project_id: projectId || null,
     };

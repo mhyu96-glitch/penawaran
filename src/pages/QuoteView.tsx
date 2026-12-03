@@ -36,9 +36,9 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { showError, showSuccess } from '@/utils/toast';
 import { Badge } from '@/components/ui/badge';
 import { useAuth } from '@/contexts/SessionContext';
-import { formatCurrency, safeFormat, calculateBillableSubtotal, calculateTotal, getStatusVariant, cn, formatNumberWithDots, parseDotsToNumber, getCleanTerms } from '@/lib/utils';
+import { formatCurrency, safeFormat, calculateBillableSubtotal, calculateTotal, getStatusVariant, cn, formatNumberWithDots, parseDotsToNumber, getCleanTerms, toLocalDateString } from '@/lib/utils';
 import { generatePdf } from '@/utils/pdfGenerator';
-import { convertQuoteToInvoice } from '@/utils/quoteToInvoice';
+import { convertQuoteToInvoice, canAcceptQuote, isAcceptedQuoteStatus } from '@/utils/quoteToInvoice';
 import { isUniqueViolation, generateInvoiceNumber, MAX_NUMBER_RETRIES } from '@/utils/documentNumbers';
 import { DocumentItemsTable } from '@/components/DocumentItemsTable';
 import { PrintDocument } from '@/components/print/PrintDocument';
@@ -195,6 +195,12 @@ const QuoteView = () => {
   }, [cleanTerms]);
 
   const handleOpenCreateInvoiceDialog = () => {
+    // K-4: faktur hanya boleh dibuat dari penawaran Terkirim atau yang sudah
+    // Diterima. Draf / Ditolak / Kedaluwarsa tidak boleh dibuatkan faktur.
+    if (!quote || (!canAcceptQuote(quote.status) && !isAcceptedQuoteStatus(quote.status))) {
+      showError('Faktur hanya dapat dibuat dari penawaran Terkirim atau yang sudah Diterima.');
+      return;
+    }
     const defaultDp = Math.round(total * 0.5);
     setInvoiceDpPercent('50');
     setInvoiceDpAmount(defaultDp);
@@ -234,6 +240,14 @@ const QuoteView = () => {
 
   const handleCreateInvoiceSubmit = async () => {
     if (!quote || !user) return;
+    // K-4: pembuatan faktur ditolak bila status awal Draf / Ditolak /
+    // Kedaluwarsa — penawaran yang sudah ditolak klien tidak boleh
+    // dihidupkan diam-diam lewat pembuatan faktur.
+    if (!canAcceptQuote(quote.status) && !isAcceptedQuoteStatus(quote.status)) {
+      showError('Faktur tidak dapat dibuat: penawaran berstatus ' + (quote.status || 'tidak diketahui') + '. Hanya penawaran Terkirim yang dapat dibuatkan faktur.');
+      setIsCreateInvoiceDialogOpen(false);
+      return;
+    }
     setIsCreatingInvoice(true);
 
     try {
@@ -271,7 +285,7 @@ const QuoteView = () => {
         terms: quote.terms,
         status: invoiceDpAmount >= total && total > 0 ? 'Lunas' : 'Draf',
         invoice_number: `INV-${year}-${String(nextNumber).padStart(3, '0')}`,
-        invoice_date: new Date().toISOString(),
+        invoice_date: toLocalDateString(new Date()), // K-19: kolom date — string lokal, bukan ISO UTC
         due_date: quote.valid_until || null,
         down_payment_amount: invoiceDpAmount,
         attachments: quote.attachments || [],
@@ -351,7 +365,7 @@ const QuoteView = () => {
           invoice_id: newInvoice.id,
           user_id: user.id,
           amount: invoiceDpAmount,
-          payment_date: new Date().toISOString(),
+          payment_date: toLocalDateString(new Date()), // K-19: kolom date — string lokal
           notes: pDesc,
           status: 'Lunas',
         });
@@ -402,6 +416,12 @@ const QuoteView = () => {
 
   const handleAcceptQuote = async () => {
     if (!id || !quote || !user) return;
+    // K-4: hanya penawaran Terkirim yang boleh ditandai Diterima. Draf /
+    // Ditolak / Kedaluwarsa tidak bisa dihidupkan lagi dari UI.
+    if (!canAcceptQuote(quote.status)) {
+      showError(`Penawaran berstatus ${quote.status || 'tidak diketahui'} tidak dapat ditandai Diterima. Hanya penawaran Terkirim yang dapat diterima.`);
+      return;
+    }
     try {
       const result = await convertQuoteToInvoice({
         quoteId: quote.id,
@@ -409,9 +429,14 @@ const QuoteView = () => {
         autoUpdateStatus: true,
       });
 
+      if (!result.success) {
+        showError(result.error || 'Gagal menandai penawaran diterima.');
+        return;
+      }
+
       setQuote({ ...quote, status: 'Diterima' });
 
-      if (result.success && result.invoiceNumber && !result.alreadyExisted) {
+      if (result.invoiceNumber && !result.alreadyExisted) {
         showSuccess(`Penawaran diterima! Faktur #${result.invoiceNumber} berhasil otomatis dibuat.`);
       } else {
         showSuccess('Penawaran berhasil ditandai Diterima!');
@@ -477,6 +502,11 @@ const QuoteView = () => {
   }
 
   const isAccepted = quote.status === 'Diterima' || quote.status === 'accepted';
+  // K-4: "Tandai Diterima" HANYA dari Terkirim; "Buat Faktur" dari Terkirim
+  // atau yang sudah Diterima. Draf / Ditolak / Kedaluwarsa tidak menampilkan
+  // keduanya — penawaran yang sudah ditolak klien tidak bisa dihidupkan lagi.
+  const canAccept = canAcceptQuote(quote.status);
+  const canCreateInvoice = canAccept || isAccepted;
 
   return (
     <div className="min-h-screen bg-background px-3 py-6 text-foreground sm:px-6 lg:px-8 space-y-6 print:min-h-0 print:p-0 print:m-0 print:bg-white print:space-y-0 print:w-full print:max-w-none">
@@ -645,20 +675,18 @@ const QuoteView = () => {
         </Button>
 
         <div className="flex w-full sm:w-auto flex-wrap items-center justify-end gap-2">
-          {!isAccepted ? (
+          {canAccept && (
+            <Button onClick={handleAcceptQuote} className="rounded-xl h-11 px-4 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs">
+              <CheckCircle2 className="mr-1.5 h-4 w-4" /> Tandai Diterima
+            </Button>
+          )}
+          {canCreateInvoice && (
+            <Button onClick={handleOpenCreateInvoiceDialog} disabled={isCreatingInvoice} className="rounded-xl h-11 px-4 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs">
+              <Receipt className="mr-1.5 h-4 w-4" /> Buat Faktur (DP)
+            </Button>
+          )}
+          {isAccepted && (
             <>
-              <Button onClick={handleAcceptQuote} className="rounded-xl h-11 px-4 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs">
-                <CheckCircle2 className="mr-1.5 h-4 w-4" /> Tandai Diterima
-              </Button>
-              <Button onClick={handleOpenCreateInvoiceDialog} className="rounded-xl h-11 px-4 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs">
-                <Receipt className="mr-1.5 h-4 w-4" /> Buat Faktur (DP)
-              </Button>
-            </>
-          ) : (
-            <>
-              <Button onClick={handleOpenCreateInvoiceDialog} disabled={isCreatingInvoice} className="rounded-xl h-11 px-4 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs">
-                <Receipt className="mr-1.5 h-4 w-4" /> Buat Faktur (DP)
-              </Button>
               <Button asChild className="rounded-xl h-11 px-4 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs">
                 <Link to={`/quotes/new?addendumFor=${quote.id}&projectId=${quote.project_id || ''}&clientId=${quote.client_id || ''}`}>
                   <FilePlus2 className="mr-1.5 h-4 w-4" /> Buat Addendum

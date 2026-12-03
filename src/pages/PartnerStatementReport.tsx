@@ -17,6 +17,7 @@ import {
 } from '@/lib/utils';
 import { generatePdf } from '@/utils/pdfGenerator';
 import { showError, showSuccess } from '@/utils/toast';
+import { computeTotalPaid } from '@/utils/invoicePayments';
 import { 
   startOfMonth, endOfMonth, subMonths, 
   isWithinInterval, parseISO 
@@ -195,8 +196,16 @@ const PartnerStatementReport = () => {
       const subtotal = calculateSubtotal(items);
       const totalAmount = calculateTotal(subtotal, inv.discount_amount || 0, inv.tax_amount || 0);
 
-      const invPayments = payments.filter(p => p.invoice_id === inv.id && (p.status === 'confirmed' || p.status === 'completed' || !p.status));
-      const totalPaid = invPayments.reduce((sum, p) => sum + (p.amount_paid || p.amount || 0), 0);
+      // K-8: pembayaran aplikasi berstatus 'Lunas' (bukan 'confirmed' /
+      // 'completed') — filter lama tidak pernah cocok sehingga totalPaid
+      // selalu 0 dan semua faktur tampil "Belum Lunas". Baris tanpa status
+      // (data lama) tetap diterima. Jumlah memakai helper (Number-safe +
+      // DP tanpa hitung ganda) supaya string numeric tidak concat.
+      const invPayments = payments.filter(p => p.invoice_id === inv.id && (p.status === 'Lunas' || !p.status));
+      const totalPaid = computeTotalPaid(
+        invPayments.map(p => ({ amount: Number(p.amount_paid ?? p.amount) || 0, status: p.status || 'Lunas', notes: p.notes ?? null })),
+        Number(inv.down_payment_amount) || 0,
+      );
 
       const balanceRemaining = Math.max(0, totalAmount - totalPaid);
       const isPaidOff = totalPaid >= totalAmount && totalAmount > 0;

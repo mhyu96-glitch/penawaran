@@ -10,11 +10,11 @@ import { Trash2, PlusCircle, Calendar as CalendarIcon, Library, FileEdit, FilePl
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Calendar } from "@/components/ui/calendar";
 import { parseISO } from "date-fns";
-import { cn, safeFormat, formatCurrency, calculateBillableSubtotal, calculateTotal, calculateItemTotal, isStoreUnitItem, parseDotsToNumber } from "@/lib/utils";
+import { cn, safeFormat, formatCurrency, calculateBillableSubtotal, calculateTotal, calculateItemTotal, isStoreUnitItem, parseDotsToNumber, toLocalDateString } from "@/lib/utils";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/SessionContext";
 import { showError, showSuccess } from "@/utils/toast";
-import { convertQuoteToInvoice } from "@/utils/quoteToInvoice";
+import { convertQuoteToInvoice, canAcceptQuote } from "@/utils/quoteToInvoice";
 import { isUniqueViolation, generateDocNumber, MAX_NUMBER_RETRIES } from "@/utils/documentNumbers";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -466,6 +466,10 @@ const DocumentGenerator = ({ docType }: DocumentGeneratorProps) => {
   const [docDate, setDocDate] = useState<Date | undefined>(new Date());
   const [expiryDate, setExpiryDate] = useState<Date | undefined>();
   const [status, setStatus] = useState("Draf");
+  // K-4: status penawaran saat dokumen dibuka (mode edit). Dipakai untuk
+  // melarang perubahan ke 'Diterima' dari Draf / Ditolak / Kedaluwarsa dan
+  // membatasi auto-buat faktur hanya dari Terkirim. null = dokumen baru.
+  const [initialStatus, setInitialStatus] = useState<string | null>(null);
   const [discountAmount, setDiscountAmount] = useState(0);
   const [taxAmount, setTaxAmount] = useState(0);
   const [downPaymentAmount, setDownPaymentAmount] = useState(0);
@@ -713,6 +717,7 @@ const DocumentGenerator = ({ docType }: DocumentGeneratorProps) => {
       setDocDate(data[config.fields[1]] ? parseISO(data[config.fields[1]]) : undefined);
       setExpiryDate(data[config.fields[2]] ? parseISO(data[config.fields[2]]) : undefined);
       setStatus(data.status || config.statuses[0]);
+      setInitialStatus(data.status || config.statuses[0]);
       setDiscountAmount(data.discount_amount || 0);
       if (docType === 'invoice') {
         setDownPaymentAmount(data.down_payment_amount || 0);
@@ -1028,6 +1033,16 @@ const DocumentGenerator = ({ docType }: DocumentGeneratorProps) => {
       return;
     }
 
+    // K-4: penawaran Draf / Ditolak / Kedaluwarsa tidak boleh diubah menjadi
+    // Diterima lewat form edit — hanya penawaran Terkirim yang boleh
+    // diterima (dan dibuatkan faktur). Dokumen baru tidak punya status awal,
+    // jadi boleh disimpan sebagai Diterima tapi TANPA auto-buat faktur.
+    if (docType === 'quote' && isEditMode && status === 'Diterima' && !canAcceptQuote(initialStatus) && initialStatus !== 'Diterima') {
+      showError(`Penawaran berstatus ${initialStatus || 'tidak diketahui'} tidak dapat diubah menjadi Diterima. Hanya penawaran Terkirim yang dapat diterima.`);
+      setIsSubmitting(false);
+      return;
+    }
+
     let finalClientId = selectedClientId;
 
     // Otomatis Simpan / Hubungkan sebagai Klien Master tanpa perlu input manual
@@ -1081,7 +1096,10 @@ const DocumentGenerator = ({ docType }: DocumentGeneratorProps) => {
     };
     docPayload[config.fields[0]] = docNumber;
     docPayload[config.fields[1]] = docDate?.toISOString();
-    docPayload[config.fields[2]] = expiryDate?.toISOString();
+    // K-19: fields[2] (valid_until / due_date) bertipe `date` — kirim string
+    // lokal YYYY-MM-DD, bukan ISO UTC (bisa mundur 1 hari). fields[1]
+    // (created_at) bertipe timestamptz, jadi ISO tetap benar untuknya.
+    docPayload[config.fields[2]] = toLocalDateString(expiryDate);
     if (docType === 'invoice') docPayload[config.fields[3]] = downPaymentAmount;
 
     let currentDocId = id;
@@ -1182,7 +1200,12 @@ const DocumentGenerator = ({ docType }: DocumentGeneratorProps) => {
 
 
 
-    if (docType === 'quote' && status === 'Diterima' && currentDocId) {
+    // K-4: auto-buat faktur HANYA bila penawaran sebelumnya Terkirim.
+    // Edit dari Diterima (faktur sudah ada) atau dokumen baru yang langsung
+    // disimpan sebagai Diterima tidak memicu pembuatan faktur otomatis —
+    // faktur dibuat lewat tombol "Buat Faktur" di halaman penawaran.
+    const canAutoCreateInvoice = isEditMode && canAcceptQuote(initialStatus);
+    if (docType === 'quote' && status === 'Diterima' && currentDocId && canAutoCreateInvoice) {
       const invoiceResult = await convertQuoteToInvoice({
         quoteId: currentDocId,
         userId: user.id,
@@ -1213,6 +1236,12 @@ const DocumentGenerator = ({ docType }: DocumentGeneratorProps) => {
   }
 
   const Icon = isEditMode ? config.icon : (docType === 'quote' ? FilePlus2 : ReceiptText);
+
+  // K-4: di mode edit, penawaran Draf / Ditolak / Kedaluwarsa tidak boleh
+  // dipilih menjadi Diterima di dropdown (guard submit di handleSubmit
+  // tetap menjadi pertahanan lapis kedua).
+  const isAcceptanceBlocked = docType === 'quote' && isEditMode && initialStatus !== null
+    && !canAcceptQuote(initialStatus) && initialStatus !== 'Diterima' && initialStatus !== 'accepted';
 
   return (
     <div className="mx-auto w-full max-w-7xl px-3 py-3 sm:px-6 lg:px-8 lg:py-6">
@@ -1456,7 +1485,7 @@ const DocumentGenerator = ({ docType }: DocumentGeneratorProps) => {
                 </SelectContent>
               </Select>
             </div>
-            <div className="space-y-2"><Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Status Dokumen</Label><Select value={status} onValueChange={setStatus}><SelectTrigger className="h-11 rounded-xl text-sm"><SelectValue placeholder="Pilih status" /></SelectTrigger><SelectContent>{config.statuses.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent></Select></div>
+            <div className="space-y-2"><Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Status Dokumen</Label><Select value={status} onValueChange={setStatus}><SelectTrigger className="h-11 rounded-xl text-sm"><SelectValue placeholder="Pilih status" /></SelectTrigger><SelectContent>{config.statuses.map(s => <SelectItem key={s} value={s} disabled={s === 'Diterima' && isAcceptanceBlocked}>{s}</SelectItem>)}</SelectContent></Select>{isAcceptanceBlocked && <p className="text-[11px] text-muted-foreground">Penawaran {initialStatus} tidak dapat diubah menjadi Diterima.</p>}</div>
           </div>
           <div className="space-y-2">
             <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Judul / Perihal</Label>

@@ -21,7 +21,7 @@ import {
 import useMidtransSnap from '@/hooks/useMidtransSnap';
 import { generatePdf } from '@/utils/pdfGenerator';
 import { verifyPublicAccessToken } from '@/utils/publicAccessToken';
-import { isDownPaymentNote, effectiveDownPayment } from '@/utils/invoicePayments';
+import { splitSettledPayments, computeTotalPaid } from '@/utils/invoicePayments';
 import { DocumentItemsTable } from '@/components/DocumentItemsTable';
 
 interface Attachment {
@@ -154,24 +154,19 @@ const PublicInvoiceView = () => {
   const taxAmount = useMemo(() => invoice?.tax_amount || 0, [invoice]);
   const total = useMemo(() => calculateTotal(subtotal, discountAmount, taxAmount), [subtotal, discountAmount, taxAmount]);
 
-  const settledPayments = useMemo(
-    () => invoice?.payments?.filter(p => p.status === 'Lunas').reduce((acc, p) => acc + p.amount, 0) || 0,
-    [invoice]
-  );
-  // K10: DP ikut dihitung sebagai sudah dibayar — sama seperti rumus
-  // create-midtrans-transaction (settled + DP).
-  // K12: pembayaran yang catatannya "Uang Muka (DP ...)" ADALAH penerimaan DP
-  // itu sendiri — menjumlahkannya dengan down_payment_amount menghitung ganda
-  // (INV-2026-272: settled 10jt + DP 10jt = 20jt, sisa jadi 4jt padahal
-  // 14jt). Kurangi DP yang sudah tercatat sebagai pembayaran; DP yang belum
-  // tercatat tetap dihitung sebagai sudah dibayar (perilaku K10).
-  const dpPayments = useMemo(
-    () => invoice?.payments?.filter(p => p.status === 'Lunas' && isDownPaymentNote(p.notes)).reduce((acc, p) => acc + p.amount, 0) || 0,
+  // K-11: penjumlahan pembayaran WAJIB lewat helper — reduce mentah atas
+  // p.amount bisa concat string numeric ("5000000"+"5000000") dan bikin
+  // balanceDue 0 / faktur salah jadi Lunas. settledPayments dipakai juga
+  // untuk tampilan "Jumlah yang Diterima" (hanya baris Lunas, tanpa DP yang
+  // belum tercatat sebagai pembayaran). K12 (DP tanpa hitung ganda,
+  // INV-2026-272: sisa Rp14.000.000) ditangani computeTotalPaid.
+  const { settledTotal: settledPayments } = useMemo(
+    () => splitSettledPayments(invoice?.payments ?? []),
     [invoice]
   );
   const totalPaid = useMemo(
-    () => settledPayments + effectiveDownPayment(Number(invoice?.down_payment_amount) || 0, dpPayments),
-    [settledPayments, invoice, dpPayments]
+    () => computeTotalPaid(invoice?.payments ?? [], Number(invoice?.down_payment_amount) || 0),
+    [invoice]
   );
 
   const balanceDue = useMemo(() => Math.max(0, total - totalPaid), [total, totalPaid]);

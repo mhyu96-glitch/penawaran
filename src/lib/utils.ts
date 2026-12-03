@@ -38,6 +38,26 @@ export const safeFormatDistance = (dateStr: string | null | undefined, fallback:
   }
 };
 
+// --- Tanggal lokal YYYY-MM-DD untuk kolom `date` (K-19) ---------------------
+// Kolom `date` murni (valid_until, due_date, payment_date, expense_date,
+// start_date, invoice_date) TIDAK menyimpan jam. Mengirim
+// `date.toISOString()` mengubah tanggal lokal WITA menjadi tanggal UTC —
+// mis. 3 Des 2026 00:30 WITA jadi `2026-12-02T16:30:00Z` dan tersimpan
+// sebagai 2 Des 2026. Helper ini memakai komponen tanggal LOKAL browser
+// (zona waktu pengguna = WITA) sehingga tanggal yang dipilih di kalender
+// tersimpan apa adanya. Hanya untuk nilai yang DIKIRIM ke DB; tampilan di
+// layar tetap memakai safeFormat seperti biasa. `created_at` (timestamptz)
+// TIDAK memakai helper ini — ISO timestamp tetap benar untuknya.
+export function toLocalDateString(date: Date | string | null | undefined): string | undefined {
+  if (!date) return undefined;
+  const d = typeof date === 'string' ? new Date(date) : date;
+  if (Number.isNaN(d.getTime())) return undefined;
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 // Financial Calculations
 export const calculateItemTotal = (quantity: number, price: number) => {
   return (Number(quantity) || 0) * (Number(price) || 0);
