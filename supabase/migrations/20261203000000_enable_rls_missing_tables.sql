@@ -106,22 +106,13 @@ create policy "Users can manage their own recurring_invoices"
 -- service_role/postgres bypass RLS sehingga alur bot tetap jalan.
 
 -- ============ K-2a: tutup kolom cost_price untuk anon ============
--- STATUS 2026-12-03: bagian ini BELUM diterapkan live — DITUNDA dengan
--- sengaja, BUKAN lupa. Alasan (terverifikasi live): Postgres menolak
--- `SELECT *` bila satu kolom dicabut (error 42501), dan halaman publik
--- penawaran (PublicQuoteView) masih memakai `.select('*, quote_items(*)')`
--- sebagai anon — sesudah REVOKE di bawah, query halaman itu menjadi
--- HTTP 401 dan halaman publik MATI (diuji live 2026-12-03).
--- Urutan yang benar:
---   1. Kelompok src ubah PublicQuoteView menjadi select eksplisit tanpa
---      cost_price, mis. `.select('*, quote_items(id,quote_id,item_id,
---      description,quantity,unit,unit_price,created_at)')` — SATU baris.
---      (Sudah teruji live: query embed eksplisit itu HTTP 200 dan tidak
---      mengandung cost_price.)
---   2. Setelah itu, HAPUS komentar dari 4 statement di bawah ini lalu
---      jalankan — probe anon `?select=description,unit_price,cost_price`
---      menjadi 401, `select=*` tetap 200 tanpa cost_price.
---   3. Periksa ulang halaman publik penawaran (item tampil, tanpa HPP).
+-- STATUS 2026-12-03 (tindak lanjut K-2/K-3): DITERAPKAN live bersamaan
+-- dengan deploy yang memuat select eksplisit PublicQuoteView tanpa
+-- cost_price. Alasan penundaan sebelumnya sudah tidak berlaku:
+-- PublicQuoteView kini menyebut kolomnya satu per satu, jadi REVOKE di
+-- bawah aman — probe anon `?select=description,unit_price,cost_price`
+-- menjadi 401, `select=*` tetap 200 tanpa cost_price, dan halaman
+-- publik penawaran tetap menampilkan item lengkap tanpa HPP.
 -- CARA KERJA: REVOKE SELECT (cost_price) SAJA TIDAK CUKUP — anon masih
 -- memegang GRANT SELECT tingkat-tabel atas quote_items, dan hak
 -- tingkat-tabel berlaku untuk SEMUA kolom; revoke tingkat-kolom tidak bisa
@@ -129,9 +120,9 @@ create policy "Users can manage their own recurring_invoices"
 -- SELECT tingkat-tabel dari anon, lalu GRANT SELECT kembali hanya untuk
 -- kolom-kolom non-HPP. authenticated TIDAK disentuh (tetap bisa membaca
 -- HPP miliknya), service_role juga tidak.
--- revoke select on public.quote_items from anon;
--- grant select (id, quote_id, item_id, description, quantity, unit, unit_price, created_at)
---   on public.quote_items to anon;
--- revoke select on public.invoice_items from anon;
--- grant select (id, invoice_id, item_id, description, quantity, unit, unit_price)
---   on public.invoice_items to anon;
+revoke select on public.quote_items from anon;
+grant select (id, quote_id, item_id, description, quantity, unit, unit_price, created_at)
+  on public.quote_items to anon;
+revoke select on public.invoice_items from anon;
+grant select (id, invoice_id, item_id, description, quantity, unit, unit_price)
+  on public.invoice_items to anon;

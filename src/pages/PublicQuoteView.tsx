@@ -65,7 +65,6 @@ type QuoteDetails = {
     quantity: number;
     unit: string;
     unit_price: number;
-    cost_price: number;
   }[];
 };
 
@@ -115,9 +114,15 @@ const PublicQuoteView = () => {
         setLoading(false);
         return;
       }
+      // K-2a tindak lanjut: select kolom eksplisit TANPA cost_price (HPP).
+      // Anon tidak lagi memegang hak kolom cost_price (REVOKE kolom, lihat
+      // migrasi 20261203000000), dan Postgres menolak `SELECT *` bila satu
+      // kolom dicabut — jadi halaman publik wajib menyebut kolomnya satu
+      // per satu. Daftar kolom ini HARUS tetap sinkron dengan GRANT
+      // kolom di migrasi tersebut.
       const { data, error } = await supabase
         .from('quotes')
-        .select('*, quote_items(*)')
+        .select('id, user_id, from_company, from_address, from_website, to_client, to_address, to_phone, quote_number, quote_date, valid_until, discount_amount, tax_amount, terms, status, attachments, title, created_at, quote_items(id, quote_id, item_id, description, quantity, unit, unit_price, created_at)')
         .eq('id', id)
         .single();
 
@@ -153,10 +158,20 @@ const PublicQuoteView = () => {
 
   const handleStatusUpdate = async (newStatus: 'Diterima' | 'Ditolak') => {
     if (!id) return;
+    // K-3 tindak lanjut: update-quote-status WAJIB token — klien sah yang
+    // membuka link bertoken harus mengirim tokennya kembali, kalau tidak
+    // function menjawab 403. Bila URL tidak membawa token sama sekali
+    // (mis. link lama), jangan panggil function: beri tahu klien dengan
+    // bahasa yang jelas, bukan error mentah.
+    const token = new URLSearchParams(window.location.search).get('token');
+    if (!token) {
+      showError('Tautan ini tidak menyertakan token akses, jadi status penawaran tidak bisa diubah. Minta tautan penawaran terbaru kepada pemilik usaha, lalu coba lagi.');
+      return;
+    }
     setIsSubmitting(true);
     try {
       const { error } = await supabase.functions.invoke('update-quote-status', {
-        body: { quoteId: id, status: newStatus }
+        body: { quoteId: id, status: newStatus, token }
       });
 
       if (error) throw error;
@@ -166,7 +181,7 @@ const PublicQuoteView = () => {
     } catch (error) {
       // S16, Tahap 3: jangan diam saja — klien harus tahu penekanannya gagal.
       console.error("Gagal memperbarui status:", error);
-      showError('Gagal memperbarui status penawaran. Periksa koneksi internet Anda lalu coba lagi.');
+      showError('Gagal memperbarui status penawaran. Tautan mungkin sudah tidak berlaku — minta tautan baru kepada pemilik usaha — atau periksa koneksi internet Anda lalu coba lagi.');
     } finally {
       setIsSubmitting(false);
     }

@@ -70,11 +70,11 @@ const SendDocumentDialog = ({
   const [activeTokens, setActiveTokens] = useState<PublicAccessTokenMeta[]>([]);
   const [tokenBusy, setTokenBusy] = useState(false);
 
-  const buildBorneoWhatsAppMessage = () => {
+  const buildBorneoWhatsAppMessage = (link: string = publicLink) => {
     const typeLabel = docType === 'invoice' ? 'Faktur Tagihan' : 'Surat Penawaran Resmi';
     const titleLine = docTitle ? `\n📌 Perihal: ${docTitle}` : '';
     const amountLine = typeof totalAmount === 'number' && totalAmount > 0 ? `\n💰 Total Investasi: ${formatCurrency(totalAmount)}` : '';
-    return `Halo Bpk/Ibu ${clientName},\nBerikut kami kirimkan rincian ${typeLabel} dari Borneo Etam CCTV & POS:\n\n📄 No. Dokumen: ${docNumber}${titleLine}${amountLine}\n🛡️ Garansi Unit: 12 Bulan Resmi\n\nDetail rincian perangkat & dokumen resmi (A4 PDF) dapat diakses dan diunduh di tautan berikut:\n👉 ${publicLink}\n\nTerima kasih atas kepercayaannya.\nBorneo Etam CCTV & POS Command Center`;
+    return `Halo Bpk/Ibu ${clientName},\nBerikut kami kirimkan rincian ${typeLabel} dari Borneo Etam CCTV & POS:\n\n📄 No. Dokumen: ${docNumber}${titleLine}${amountLine}\n🛡️ Garansi Unit: 12 Bulan Resmi\n\nDetail rincian perangkat & dokumen resmi (A4 PDF) dapat diakses dan diunduh di tautan berikut:\n👉 ${link}\n\nTerima kasih atas kepercayaannya.\nBorneo Etam CCTV & POS Command Center`;
   };
 
   // Set default values when dialog opens
@@ -151,6 +151,33 @@ const SendDocumentDialog = ({
     showSuccess('Link bertoken berhasil disalin!');
   };
 
+  // K-2/K-3 tindak lanjut — token otomatis saat dokumen dikirim: dokumen
+  // yang dikirim HARUS punya link bertoken yang bisa dibagikan, karena
+  // update-quote-status kini wajib token dan link UUID polos mati begitu
+  // token pertama ada. Bila sudah ada token aktif, JANGAN buat baru —
+  // token mentah yang lama tidak tersimpan di mana pun, jadi URL bertoken
+  // yang dulu dibagikan tetap yang berlaku (mengembalikan null = pakai
+  // pesan/link yang sudah ada). Hanya bila BELUM ada token aktif, buat
+  // satu dan kembalikan URL bertokennya untuk dipakai di pesan kirim.
+  // Gagal membuat token TIDAK memblokir pengiriman: tanpa token, link
+  // lama tetap jalan (jendela legacy) sampai token pertama berhasil dibuat.
+  const ensureTokenUrlForSend = async (): Promise<string | null> => {
+    try {
+      const active = await listActivePublicAccessTokens(supabase, docType, docId);
+      setActiveTokens(active);
+      if (active.length > 0) return null;
+      const rawToken = await createPublicAccessToken(supabase, docType, docId, 90);
+      const url = buildPublicUrl(publicLink, rawToken);
+      setTokenUrl(url);
+      await refreshActiveTokens();
+      return url;
+    } catch (err) {
+      console.warn('Gagal membuat link bertoken saat mengirim:', err);
+      showError(err instanceof Error ? err.message : 'Gagal membuat link bertoken; dokumen dikirim dengan tautan lama.');
+      return null;
+    }
+  };
+
   // Kedaluwarsa terdekat dari token aktif; null berarti ada token aktif
   // tanpa kedaluwarsa (atau tidak ada token aktif — pemakaian di UI sudah
   // mengecek activeTokens.length dulu).
@@ -176,6 +203,11 @@ const SendDocumentDialog = ({
     }
     
     setIsSending(true);
+
+    // K-2/K-3 tindak lanjut: pastikan dokumen punya link bertoken saat
+    // dikirim; URL bertoken dipakai di pesan ke klien.
+    const tokenUrlForSend = await ensureTokenUrlForSend();
+    if (tokenUrlForSend) setMessage(buildBorneoWhatsAppMessage(tokenUrlForSend));
 
     // 1. Simulate Sending Email (In a real app, call an Edge Function here)
     // For now, we just log it and update status
@@ -203,11 +235,20 @@ const SendDocumentDialog = ({
 
     showSuccess(`Email berhasil dikirim ke ${email}`);
     setIsSending(false);
+    // Bila token BARU dibuat saat pengiriman ini, JANGAN tutup dialog:
+    // token mentah hanya tampil sekali di bagian Link Bertoken di atas,
+    // dan link lama mati begitu token pertama ada — pemilik harus
+    // menyalin URL bertoken itu untuk klien sebelum dialog ditutup.
+    if (tokenUrlForSend) {
+      showSuccess('Salin link bertoken di atas untuk klien — token tidak bisa dilihat lagi setelah dialog ditutup.');
+      onSend();
+      return;
+    }
     setIsOpen(false);
     onSend();
   };
 
-  const handleWhatsApp = () => {
+  const handleWhatsApp = async () => {
     if (!phone.trim()) {
         showError("Nomor telepon klien tidak tersedia.");
         return;
@@ -221,7 +262,12 @@ const SendDocumentDialog = ({
       return;
     }
 
-    const encodedMsg = encodeURIComponent(message);
+    // K-2/K-3 tindak lanjut: pastikan dokumen punya link bertoken saat
+    // dikirim; pesan WhatsApp memakai URL bertoken itu.
+    const tokenUrlForSend = await ensureTokenUrlForSend();
+    const text = tokenUrlForSend ? buildBorneoWhatsAppMessage(tokenUrlForSend) : message;
+    if (tokenUrlForSend) setMessage(text);
+    const encodedMsg = encodeURIComponent(text);
     window.open(`https://wa.me/${formattedPhone}?text=${encodedMsg}`, '_blank');
     
     // Log activity for WA too
