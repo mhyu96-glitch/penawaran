@@ -28,6 +28,67 @@ function isUniqueViolation(error: { code?: string; message?: string } | null | u
   return /duplicate key value violates unique constraint/i.test(error.message ?? '')
 }
 
+// Perbandingan string waktu-konstan (menghindari kebocoran lewat timing).
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  }
+  return diff === 0
+}
+
+// K-3 — gerbang token link publik (semantik sama seperti Edge Function
+// verify-public-token, TAPI fail-closed — TIDAK ada jendela legacy di sini):
+// - Dokumen punya token aktif -> `token` wajib cocok dengan salah satu
+//   hash aktif yang belum kedaluwarsa (SHA-256, seperti
+//   get-public-invoice-details / verify-public-token).
+// - Dokumen BELUM punya token aktif -> TOLAK juga (false). Token dibuat
+//   saat dokumen dikirim (SendDocumentDialog) dan sudah di-backfill untuk
+//   penawaran Terkirim yang ada; link UUID polos tanpa token tidak lagi
+//   cukup untuk mengubah status. Ini yang menutup K-3.
+// - Query token gagal (mis. tabel belum ada) -> TOLAK (false), jangan
+//   fail-open; detail tetap di log server.
+async function isPublicTokenValid(
+  supabaseAdmin: ReturnType<typeof createClient>,
+  quoteId: string,
+  token: unknown,
+): Promise<boolean> {
+  try {
+    const { data: rows, error } = await supabaseAdmin
+      .from('public_access_tokens')
+      .select('token_hash, expires_at')
+      .eq('document_type', 'quote')
+      .eq('document_id', quoteId)
+      .is('revoked_at', null)
+    if (error) {
+      console.error('update-quote-status: gagal membaca token:', error)
+      return false
+    }
+    const now = Date.now()
+    const active = (rows ?? []).filter((row) => {
+      if (!row.expires_at) return true
+      const t = Date.parse(row.expires_at as string)
+      return !Number.isNaN(t) && t > now
+    })
+    if (active.length === 0) return false
+    if (typeof token !== 'string' || token.length === 0) return false
+    const digest = await crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(token),
+    )
+    const tokenHash = [...new Uint8Array(digest)]
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+    return active.some((row) =>
+      timingSafeEqual(String(row.token_hash), tokenHash),
+    )
+  } catch (e) {
+    console.error('update-quote-status: error verifikasi token:', e)
+    return false
+  }
+}
+
 // S5 — nomor faktur percobaan ulang dengan suffix unik yang besar.
 function generateRetryInvoiceNumber(year: number): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -55,7 +116,7 @@ Deno.serve(async (req) => {
     } catch {
       return jsonError(req, 'Body JSON tidak valid.', 400)
     }
-    const { quoteId, status } = (body ?? {}) as { quoteId?: unknown; status?: unknown }
+    const { quoteId, status, token } = (body ?? {}) as { quoteId?: unknown; status?: unknown; token?: unknown }
 
     // Validasi input: quoteId harus string tak kosong, status hanya dua nilai ini.
     if (typeof quoteId !== 'string' || !quoteId.trim()) {
@@ -72,10 +133,6 @@ Deno.serve(async (req) => {
     )
 
     // Ambil quote dulu: perlu status & valid_until untuk guard transisi/kedaluwarsa.
-    // CATATAN Tahap 0 (K3): function ini masih publik tanpa login — alur ini memang
-    // dipakai klien via link publik. Token sekali pakai untuk link publik adalah
-    // pekerjaan lanjutan (lihat FIX_LOG.md); guard di bawah hanya mencegah
-    // penyalahgunaan status, bukan membuktikan identitas penelepon.
     const { data: existingQuote, error: fetchError } = await supabaseAdmin
       .from('quotes')
       .select('id, status, valid_until')
@@ -85,6 +142,18 @@ Deno.serve(async (req) => {
     if (fetchError || !existingQuote) {
       console.error('Supabase error fetching quote:', fetchError)
       return jsonError(req, 'Quote not found', 404)
+    }
+
+    // K-3 — token akses publik WAJIB: function ini verify_jwt=false
+    // (dipakai klien via link publik), jadi satu-satunya bukti bahwa
+    // penelepon memegang link adalah token `?token=` dokumen ini.
+    // Dicek SETELAH quote ditemukan (supaya quote tak ada tetap 404
+    // generik) dan SEBELUM guard status/kedaluwarsa — tanpa token yang
+    // valid, tidak ada perubahan status apa pun. Pesan 403 generik,
+    // jangan bocorkan apakah tokennya salah atau dokumennya belum
+    // punya token.
+    if (!(await isPublicTokenValid(supabaseAdmin, quoteId.trim(), token))) {
+      return jsonError(req, 'Link tidak valid atau sudah kedaluwarsa.', 403)
     }
 
     // Guard transisi: hanya penawaran berstatus 'Terkirim' yang boleh
@@ -104,12 +173,17 @@ Deno.serve(async (req) => {
 
     // Update quote status — .eq('status', 'Terkirim') sebagai penjaga race:
     // bila dua request bersamaan, hanya satu yang berhasil mengubah baris.
+    // K-2c — JANGAN select('*, quote_items(*)') mentah ke pemanggil
+    // publik: quote_items(*) ikut membawa cost_price (HPP). Pilih kolom
+    // eksplisit tanpa cost_price. HPP untuk pembuatan faktur otomatis
+    // di bawah diambil lewat query internal terpisah (service_role),
+    // bukan dari respons ini.
     const { data: quote, error: quoteError } = await supabaseAdmin
       .from('quotes')
       .update({ status: status })
       .eq('id', quoteId.trim())
       .eq('status', 'Terkirim')
-      .select('*, quote_items(*)')
+      .select('id, user_id, quote_number, from_company, from_address, from_website, to_client, to_address, to_phone, quote_date, valid_until, terms, created_at, status, client_id, discount_amount, tax_amount, project_id, attachments, title, view_count, last_viewed_at, quote_items(id, quote_id, item_id, description, quantity, unit, unit_price, created_at)')
       .single()
 
     if (quoteError || !quote) {
@@ -198,8 +272,16 @@ Deno.serve(async (req) => {
         } else if (insertedInvoice) {
           createdInvoice = insertedInvoice
 
-          if (quote.quote_items && quote.quote_items.length > 0) {
-            const itemsPayload = quote.quote_items.map((item: any) => ({
+          // K-2c — item untuk faktur diambil internal (service_role,
+          // BOLEH membawa cost_price; tidak pernah dikembalikan ke
+          // pemanggil publik). Jangan pakai quote.quote_items dari
+          // respons di atas: kolom cost_price sengaja tidak dipilih.
+          const { data: internalItems } = await supabaseAdmin
+            .from('quote_items')
+            .select('item_id, description, quantity, unit, unit_price, cost_price')
+            .eq('quote_id', quote.id)
+          if (internalItems && internalItems.length > 0) {
+            const itemsPayload = internalItems.map((item: any) => ({
               invoice_id: insertedInvoice.id,
               item_id: item.item_id || null,
               description: item.description || '',

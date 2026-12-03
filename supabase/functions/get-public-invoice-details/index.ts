@@ -69,9 +69,15 @@ Deno.serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
     )
 
+    // K-2b — JANGAN select('*') mentah: invoice_items(*) ikut membawa
+    // cost_price (HPP) dan payments(*) ikut membawa proof_url + id
+    // Midtrans. Pilih kolom eksplisit: invoice_items TANPA cost_price;
+    // payments hanya kolom yang ditampilkan halaman publik (id, jumlah,
+    // tanggal, catatan, status) — tanpa proof_url, user_id, dan
+    // midtrans_order_id / midtrans_transaction_id.
     const { data: invoice, error: invoiceError } = await supabaseAdmin
       .from('invoices')
-      .select('*, invoice_items(*), payments(*)')
+      .select('id, user_id, quote_id, client_id, invoice_number, invoice_date, due_date, status, from_company, from_address, from_website, to_client, to_address, to_phone, terms, created_at, discount_amount, tax_amount, down_payment_amount, project_id, attachments, title, view_count, last_viewed_at, invoice_items(id, invoice_id, item_id, description, quantity, unit, unit_price), payments(id, invoice_id, amount, payment_date, notes, status, created_at)')
       .eq('id', invoiceId)
       .single()
 
