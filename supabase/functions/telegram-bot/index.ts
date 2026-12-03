@@ -134,6 +134,21 @@ function nowParts() {
   return { y, m, d, iso: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}` };
 }
 
+// K-21: tanggal kalender WITA (Asia/Makassar) dari sebuah Date/string ISO.
+function witaDateStr(input: string | Date): string {
+  const d = input instanceof Date ? input : new Date(input);
+  if (isNaN(d.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+}
+
+// K-21: tanggal WITA hari ini + N hari, format YYYY-MM-DD (untuk kolom `date`
+// seperti due_date — BUKAN toISOString() UTC yang mundur 1 hari).
+function addDaysWita(days: number): string {
+  const { y, m, d } = nowParts();
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
 const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
 
 // ------------------------------------------------------------------ paket (in-memory cached 5m)
@@ -1047,7 +1062,9 @@ async function ensureProjectAndLinks(
     .eq('user_id', OWNER_ID);
 
   if (explicitQuoteId) {
-    quoteQuery = quoteQuery.or(`id.eq.${explicitQuoteId},to_client.ilike.%${cleanName}%`);
+    // K-15: bila dokumen target deal disebut eksplisit, HANYA dokumen itu yang
+    // ditautkan & dihitung — bukan semua dokumen klien yang namanya mirip.
+    quoteQuery = quoteQuery.eq('id', explicitQuoteId);
   } else if (clientId) {
     quoteQuery = quoteQuery.or(`client_id.eq.${clientId},to_client.ilike.%${cleanName}%`);
   } else {
@@ -1079,7 +1096,7 @@ async function ensureProjectAndLinks(
 
       const items = q.quote_items || [];
       const subtotal = items.reduce((s: number, i: any) => s + (Number(i.quantity) || 0) * (Number(i.unit_price) || 0), 0);
-      totalQuote += Math.max(0, subtotal - (Number(q.discount_amount) || 0));
+      totalQuote += Math.max(0, subtotal - (Number(q.discount_amount) || 0) + (Number(q.tax_amount) || 0));
       totalHpp += items.reduce((s: number, i: any) => s + (Number(i.quantity) || 0) * (Number(i.cost_price) || 0), 0);
     }
   }
@@ -1090,7 +1107,8 @@ async function ensureProjectAndLinks(
     .eq('user_id', OWNER_ID);
 
   if (explicitInvoiceId) {
-    invoiceQuery = invoiceQuery.or(`id.eq.${explicitInvoiceId},to_client.ilike.%${cleanName}%`);
+    // K-15: sama seperti quotes — hanya faktur target deal itu saja.
+    invoiceQuery = invoiceQuery.eq('id', explicitInvoiceId);
   } else if (clientId) {
     invoiceQuery = invoiceQuery.or(`client_id.eq.${clientId},to_client.ilike.%${cleanName}%`);
   } else {
@@ -1126,7 +1144,7 @@ async function ensureProjectAndLinks(
 
       const items = inv.invoice_items || [];
       const subtotal = items.reduce((s: number, i: any) => s + (Number(i.quantity) || 0) * (Number(i.unit_price) || 0), 0);
-      totalRevenue += Math.max(0, subtotal - (Number(inv.discount_amount) || 0));
+      totalRevenue += Math.max(0, subtotal - (Number(inv.discount_amount) || 0) + (Number(inv.tax_amount) || 0));
       // HPP faktur hanya dihitung bila tidak ada penawaran tertaut (item
       // faktur menduplikasi item penawaran) — sama seperti healAllProjects.
       if (!matchingQuotes || matchingQuotes.length === 0) {
@@ -1278,7 +1296,7 @@ async function healAllProjects() {
       (pQuotes || []).forEach((q: any) => {
         const items = q.quote_items || [];
         const subtotal = items.reduce((s: number, i: any) => s + (Number(i.quantity) || 0) * (Number(i.unit_price) || 0), 0);
-        totalQuote += Math.max(0, subtotal - (Number(q.discount_amount) || 0));
+        totalQuote += Math.max(0, subtotal - (Number(q.discount_amount) || 0) + (Number(q.tax_amount) || 0));
         totalHpp += items.reduce((s: number, i: any) => s + (Number(i.quantity) || 0) * (Number(i.cost_price) || 0), 0);
       });
 
@@ -1286,7 +1304,7 @@ async function healAllProjects() {
       (pInvoices || []).forEach((inv: any) => {
         const items = inv.invoice_items || [];
         const subtotal = items.reduce((s: number, i: any) => s + (Number(i.quantity) || 0) * (Number(i.unit_price) || 0), 0);
-        totalRevenue += Math.max(0, subtotal - (Number(inv.discount_amount) || 0));
+        totalRevenue += Math.max(0, subtotal - (Number(inv.discount_amount) || 0) + (Number(inv.tax_amount) || 0));
         if (!pQuotes || pQuotes.length === 0) {
           totalHpp += items.reduce((s: number, i: any) => s + (Number(i.quantity) || 0) * (Number(i.cost_price) || 0), 0);
         }
@@ -1665,6 +1683,24 @@ async function showPending(chat_id: number, id: string, kind: string, p: any) {
       [{ text: '✅ Ya, Simpan ke Peta', data: `ok:${id}` }, { text: p.is_public ? '🔒 Jadikan Privat' : '🌐 Jadikan Publik', data: `pub:${id}` }],
       [{ text: '❌ Batal', data: `no:${id}` }],
     ]);
+  }
+  if (kind === 'delete_project') {
+    return send(chat_id,
+      `<b>🗑️ Hapus proyek ini?</b>\n` +
+      `Proyek: <b>${esc(p.project_name || p.client_name)}</b>\n` +
+      `Klien: <b>${esc(p.client_name)}</b>\n` +
+      `Lokasi: <i>${esc(p.address_landmark || 'Samarinda')}</i>\n\n` +
+      `<i>Proyek dan pin di peta akan dihapus permanen. Tekan Ya untuk menghapus.</i>`,
+      [[{ text: '✅ Ya, Hapus Proyek', data: `ok:${id}` }, { text: '❌ Batal', data: `no:${id}` }]]);
+  }
+  if (kind === 'delete_document') {
+    return send(chat_id,
+      `<b>🗑️ Hapus dokumen ini?</b>\n` +
+      `Jenis: <b>${esc(p.doc_type === 'invoice' ? 'Faktur Tagihan' : 'Surat Penawaran')}</b>\n` +
+      `Nomor: <code>${esc(p.doc_number || '-')}</code>\n` +
+      `Klien: <b>${esc(p.client_name)}</b>\n\n` +
+      `<i>Dokumen beserta rincian itemnya akan dihapus permanen. Tekan Ya untuk menghapus.</i>`,
+      [[{ text: '✅ Ya, Hapus Dokumen', data: `ok:${id}` }, { text: '❌ Batal', data: `no:${id}` }]]);
   }
   return send(chat_id,
     `<b>🔄 Konfirmasi Update Proyek</b>\nProyek: <b>${esc(p.project_name)}</b>\n` +
@@ -2064,11 +2100,14 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
     let target = stripNominalFromText(rawTarget) || chatContext?.client_name || '';
 
     if (!target || /^(terakhir|last|terbaru|ini|itu|nya)$/i.test(target)) {
+      // K-5: HAPUS fallback ke penawaran terbaru. Tanpa target yang jelas
+      // (atau konteks percakapan yang jelas), deal TIDAK boleh menebak
+      // dokumen — case deal_project di bawah akan minta Baginda menyebut
+      // klien / nomor dokumen.
       if (chatContext?.client_name) {
         target = chatContext.client_name;
       } else {
-        const { data: latestQ } = await db.from('quotes').select('to_client').order('created_at', { ascending: false }).limit(1).single();
-        if (latestQ?.to_client) target = latestQ.to_client;
+        target = '';
       }
     }
 
@@ -2842,7 +2881,7 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
       const itemsList = freshItems || currentItems;
       const sub = subtotal(itemsList);
       const discount = Number(doc.discount_amount || 0);
-      const tot = Math.max(0, sub - discount);
+      const tot = Math.max(0, sub - discount + Number(doc.tax_amount || 0));
       const dp = Number(doc.down_payment_amount || 0);
 
       const isStore = (doc.terms || '').includes('[CATEGORY:partner_service]') || (doc.title || '').toLowerCase().includes('subkon') || (doc.to_client || '').toLowerCase().includes('toko');
@@ -2870,6 +2909,7 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
         terms: doc.terms,
         items: itemsList,
         discountAmount: discount,
+        taxAmount: doc.tax_amount || 0,
         downPaymentAmount: dp,
         snNvr: snNvr || undefined,
         snHdd: snHdd || undefined,
@@ -2975,6 +3015,31 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
       const projName = `Proyek ${clientName}`;
 
       if (quote) {
+        // K-5: deal hanya boleh bila status 'Terkirim' DAN belum lewat
+        // valid_until (akhir hari WITA). Selain itu tolak dengan jelas.
+        const qStatus = quote.status;
+        const validWita = quote.valid_until ? witaDateStr(quote.valid_until) : '';
+        const expired = validWita ? validWita < nowParts().iso : false;
+        if (qStatus !== 'Terkirim') {
+          return send(
+            chat_id,
+            `⛔ <b>Penawaran ini tidak bisa di-deal bro.</b>\n` +
+            `• Nomor: <code>${esc(quote.quote_number || '-')}</code>\n` +
+            `• Klien: <b>${esc(quote.to_client || t)}</b>\n` +
+            `• Status saat ini: <b>${esc(qStatus || '-')}</b>\n\n` +
+            `Deal hanya berlaku untuk penawaran berstatus <b>Terkirim</b>.`
+          );
+        }
+        if (expired) {
+          return send(
+            chat_id,
+            `⛔ <b>Penawaran ini sudah kedaluwarsa bro, tidak bisa di-deal.</b>\n` +
+            `• Nomor: <code>${esc(quote.quote_number || '-')}</code>\n` +
+            `• Klien: <b>${esc(quote.to_client || t)}</b>\n` +
+            `• Masa berlaku berakhir: <b>${esc(formatDateIndo(quote.valid_until) || validWita)}</b>\n\n` +
+            `Buatkan penawaran baru untuk klien ini bila proyeknya tetap jalan.`
+          );
+        }
         await db.from('quotes').update({ status: 'Diterima' }).eq('id', quote.id);
       }
 
@@ -3299,28 +3364,20 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
         return send(chat_id, `Proyek untuk "${esc(t)}" tidak ditemukan bro. Pastikan nama proyek atau klien sesuai.`);
       }
 
-      // Hapus dari cctv_installations
-      await db.from('cctv_installations').delete().eq('id', inst.id);
-
-      // Hapus proyek terkait di tabel projects jika ada
-      if (inst.project_id) {
-        await db.from('projects').delete().eq('id', inst.project_id);
-      }
-
-      // Hapus context jika menunjuk ke proyek ini
-      if (chatContext?.doc_id === inst.id) {
-        await db.from('telegram_pending_actions').update({ status: 'cancelled' }).eq('chat_id', chat_id).eq('status', 'done');
-      }
-
-      return send(
-        chat_id,
-        `🗑️ <b>Proyek Berhasil Dihapus!</b>\n` +
-        `━━━━━━━━━━━━━━━━━━━━━\n` +
-        `• Klien / Proyek : <b>${esc(inst.project_name || inst.client_name)}</b>\n` +
-        `• Lokasi         : <i>${esc(inst.address_landmark || 'Samarinda')}</i>\n` +
-        `━━━━━━━━━━━━━━━━━━━━━\n` +
-        `<i>Data proyek dan pin di peta interaktif Command Center telah resmi dihapus dari sistem aplikasi.</i>`
-      );
+      // K-16: JANGAN hapus langsung — minta konfirmasi dulu (tombol Ya/Batal,
+      // pola yang sama dengan create_quote/create_invoice).
+      const delProjId = await savePending(chat_id, 'delete_project', {
+        inst_id: inst.id,
+        project_id: inst.project_id || null,
+        client_name: inst.client_name,
+        project_name: inst.project_name || inst.client_name,
+        address_landmark: inst.address_landmark || 'Samarinda',
+      });
+      return showPending(chat_id, delProjId, 'delete_project', {
+        client_name: inst.client_name,
+        project_name: inst.project_name || inst.client_name,
+        address_landmark: inst.address_landmark || 'Samarinda',
+      });
     }
 
     // ---------------------------------------------------- HAPUS / BATALKAN DOKUMEN (DELETE DOCUMENT)
@@ -3344,24 +3401,18 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
       const doc = match.doc;
       const isInv = match.docType === 'invoice';
 
-      if (isInv) {
-        await db.from('invoice_items').delete().eq('invoice_id', doc.id);
-        await db.from('invoices').delete().eq('id', doc.id);
-      } else {
-        await db.from('quote_items').delete().eq('quote_id', doc.id);
-        await db.from('quotes').delete().eq('id', doc.id);
-      }
-
-      return send(
-        chat_id,
-        `🗑️ <b>Dokumen Berhasil Dibatalkan &amp; Dihapus!</b>\n` +
-        `━━━━━━━━━━━━━━━━━━━━━\n` +
-        `• Jenis Dokumen  : <b>${isInv ? 'Faktur Tagihan Resmi' : 'Surat Penawaran Resmi'}</b>\n` +
-        `• Nomor Dokumen  : <code>${esc(doc.invoice_number || doc.quote_number)}</code>\n` +
-        `• Klien          : <b>${esc(doc.to_client)}</b>\n` +
-        `━━━━━━━━━━━━━━━━━━━━━\n` +
-        `<i>Dokumen beserta rincian itemnya telah resmi dihapus permanen dari database.</i>`
-      );
+      // K-16: JANGAN hapus langsung — minta konfirmasi dulu (tombol Ya/Batal).
+      const delDocId = await savePending(chat_id, 'delete_document', {
+        doc_id: doc.id,
+        doc_type: isInv ? 'invoice' : 'quote',
+        doc_number: doc.invoice_number || doc.quote_number,
+        client_name: doc.to_client,
+      });
+      return showPending(chat_id, delDocId, 'delete_document', {
+        doc_type: isInv ? 'invoice' : 'quote',
+        doc_number: doc.invoice_number || doc.quote_number,
+        client_name: doc.to_client,
+      });
     }
 
     // ---------------------------------------------------- CATAT PENGELUARAN LAPANGAN (EXPENSES)
@@ -3506,7 +3557,7 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
       // 3. Hitung Rekap Laba Bersih Riil (Omset - HPP - Pengeluaran Lapangan)
       const quote = inst.quotes;
       const items = quote?.quote_items || [];
-      const omset = items.reduce((s: number, i: any) => s + Number(i.quantity) * Number(i.unit_price), 0) - Number(quote?.discount_amount || 0);
+      const omset = items.reduce((s: number, i: any) => s + Number(i.quantity) * Number(i.unit_price), 0) - Number(quote?.discount_amount || 0) + Number(quote?.tax_amount || 0);
       const modalHpp = items.reduce((s: number, i: any) => s + Number(i.quantity) * Number(i.cost_price || 0), 0);
 
       let totalExpenses = 0;
@@ -3521,9 +3572,10 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
       // 4. Periksa apakah sudah ada Faktur untuk proyek atau penawaran ini
       let invId: string | null = null;
       let invNumber = '';
+      let invDoc: any = null; // K-18: data faktur lengkap untuk PDF
       if (inst.project_id) {
         const { data: exInv } = await db.from('invoices')
-          .select('id, invoice_number')
+          .select('id, invoice_number, status, due_date, down_payment_amount, discount_amount, tax_amount, terms')
           .eq('project_id', inst.project_id)
           .order('created_at', { ascending: false })
           .limit(1)
@@ -3531,11 +3583,12 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
         if (exInv) {
           invId = exInv.id;
           invNumber = exInv.invoice_number;
+          invDoc = exInv;
         }
       }
       if (!invId && quote?.id) {
         const { data: exInv } = await db.from('invoices')
-          .select('id, invoice_number')
+          .select('id, invoice_number, status, due_date, down_payment_amount, discount_amount, tax_amount, terms')
           .eq('quote_id', quote.id)
           .order('created_at', { ascending: false })
           .limit(1)
@@ -3543,6 +3596,7 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
         if (exInv) {
           invId = exInv.id;
           invNumber = exInv.invoice_number;
+          invDoc = exInv;
         }
       }
 
@@ -3565,11 +3619,15 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
           discount_amount: quote?.discount_amount || 0,
           status: 'Draf',
           invoice_number: invNumber,
-          invoice_date: new Date().toISOString(),
-        }).select('id, invoice_number').single();
+          invoice_date: nowParts().iso,
+          due_date: addDaysWita(14),
+          tax_amount: quote?.tax_amount || 0,
+          terms: quote?.terms || '',
+        }).select('id, invoice_number, status, due_date, down_payment_amount, discount_amount, tax_amount, terms').single();
 
         if (newInv) {
           invId = newInv.id;
+          invDoc = newInv;
           if (items.length > 0) {
             const invRows = items.map((i: any) => ({
               invoice_id: newInv.id,
@@ -3585,18 +3643,31 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
       }
 
       // 5. Generate PDF Faktur Resmi
+      // K-18: PDF memakai data ASLI faktur (status, jatuh tempo, DP, pajak,
+      // syarat, kategori) — bukan hardcode 'Draf' tanpa field lain.
+      const invStatus = invDoc?.status || 'Draf';
+      const invDue = invDoc?.due_date || addDaysWita(14);
+      const invDp = Number(invDoc?.down_payment_amount || 0);
+      const invTax = Number(invDoc?.tax_amount ?? quote?.tax_amount ?? 0);
+      const invTerms = invDoc?.terms ?? quote?.terms ?? '';
+      const invIsStore = (invTerms || '').includes('[CATEGORY:partner_service]') || (quote?.title || '').toLowerCase().includes('subkon');
       const pdfBytes = generateBorneoDocumentPdf({
         type: 'invoice',
         docNumber: invNumber,
         dateStr: tglPasang,
-        status: 'Draf',
+        status: invStatus,
+        validUntilOrDueDate: invDue,
         qrUrl: await portalQrUrl(quote?.client_id || inst?.client_id),
         clientName: inst.client_name,
         clientPhone: inst.client_phone,
         clientAddress: inst.address_landmark,
         companyName: 'Borneo Etam CCTV & Komputer Kasir',
         items,
-        discountAmount: quote?.discount_amount || 0,
+        discountAmount: invDoc?.discount_amount ?? quote?.discount_amount ?? 0,
+        taxAmount: invTax,
+        downPaymentAmount: invDp,
+        terms: invTerms,
+        docCategory: invIsStore ? 'partner_service' : 'standard',
       });
 
       const safeName = `Faktur-${inst.client_name.replace(/[^a-zA-Z0-9]/g, '_')}-${invNumber}.pdf`;
@@ -4026,7 +4097,7 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
           down_payment_amount: isLunasInitial ? tot : (r.payment_amount || 0),
           status: isLunasInitial ? 'Lunas' : 'Sebagian',
           invoice_date: nowParts().iso,
-          due_date: new Date(Date.now() + 14 * 86400000).toISOString(),
+          due_date: addDaysWita(14),
         }).select('*').single();
 
         if (invErr || !newInv) throw new Error('Gagal mengonversi penawaran ke faktur: ' + (invErr?.message || ''));
@@ -4448,12 +4519,13 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
         terms: doc.terms,
         items,
         discountAmount: doc.discount_amount || 0,
+        taxAmount: doc.tax_amount || 0,
         downPaymentAmount: doc.down_payment_amount || 0,
       });
 
       const prefixLabel = isInv ? 'Faktur' : 'Penawaran';
       const safeName = `${prefixLabel}-${(doc.to_client || 'Klien').replace(/[^a-zA-Z0-9]/g, '_')}-${docNum.replace(/\//g, '-')}.pdf`;
-      const tot = items.reduce((s: number, i: any) => s + Number(i.quantity) * Number(i.unit_price), 0) - Number(doc.discount_amount || 0);
+      const tot = items.reduce((s: number, i: any) => s + Number(i.quantity) * Number(i.unit_price), 0) - Number(doc.discount_amount || 0) + Number(doc.tax_amount || 0);
 
       await sendDocument(
         chat_id,
@@ -4490,7 +4562,7 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
 
       const items = inv.invoice_items || [];
       const rawTot = items.reduce((s: number, i: any) => s + Number(i.quantity) * Number(i.unit_price), 0);
-      const totalAmount = Math.max(0, rawTot - Number(inv.discount_amount || 0));
+      const totalAmount = Math.max(0, rawTot - Number(inv.discount_amount || 0) + Number(inv.tax_amount || 0));
       const dp = Number(inv.down_payment_amount || 0);
 
       let payAmount = Number(r.payment_amount || 0);
@@ -4525,6 +4597,7 @@ async function handleText(chat_id: number, text: string, audioInline?: any) {
         paymentAmount: payAmount,
         paymentFor: purpose,
         discountAmount: inv.discount_amount || 0,
+        taxAmount: inv.tax_amount || 0,
         downPaymentAmount: dp,
         isPaid: true,
       });
@@ -4932,7 +5005,7 @@ async function execQuote(chat_id: number, p: any): Promise<void> {
   const { error: ie } = await db.from('quote_items').insert(rows);
   if (ie) { await db.from('quotes').delete().eq('id', quote.id); throw new Error('Gagal menyimpan item: ' + ie.message); }
 
-  const tot = subtotal(p.items) - (p.discount_amount || 0);
+  const tot = subtotal(p.items) - (p.discount_amount || 0) + (Number(p.tax_amount || 0));
   const totalModal = p.items.reduce((s: number, i: any) => s + (Number(i.quantity) || 0) * (Number(i.cost_price) || 0), 0);
   const laba = tot - totalModal;
 
@@ -4954,6 +5027,7 @@ async function execQuote(chat_id: number, p: any): Promise<void> {
     terms: quoteTerms,
     items: p.items,
     discountAmount: p.discount_amount || 0,
+    taxAmount: p.tax_amount || 0,
   });
 
   const safeName = `Penawaran-${name.replace(/[^a-zA-Z0-9]/g, '_')}-${number.replace(/\//g, '-')}.pdf`;
@@ -5017,7 +5091,7 @@ async function execInvoice(chat_id: number, p: any): Promise<void> {
   const number = await nextInvoiceNumber(isPos);
   const sub = subtotal(p.items);
   const discount = Number(p.discount_amount || 0);
-  const tot = Math.max(0, sub - discount);
+  const tot = Math.max(0, sub - discount + (Number(p.tax_amount || 0)));
   const dp = Number(p.dp_amount || 0);
   let invoiceTerms = isStore
     ? `[CATEGORY:partner_service]\n1. Faktur ini khusus tagihan jasa instalasi teknis & akomodasi lapangan.\n2. Pembayaran ditransfer ke rekening resmi BCA 5135400278 a.n Muhammad Wahyu.\n3. Garansi instalasi kabel & kerapian 3 bulan sejak tanggal faktur.`
@@ -5050,7 +5124,7 @@ async function execInvoice(chat_id: number, p: any): Promise<void> {
     down_payment_amount: dp,
     terms: invoiceTerms,
     invoice_date: nowParts().iso,
-    due_date: new Date(Date.now() + 14 * 86400000).toISOString(),
+    due_date: addDaysWita(14),
   }).select('id').single();
 
   if (error || !inv) throw new Error('Gagal membuat faktur: ' + (error?.message ?? ''));
@@ -5116,7 +5190,7 @@ async function execInvoice(chat_id: number, p: any): Promise<void> {
     dateStr: nowParts().iso,
     status: dp >= tot && tot > 0 ? 'Lunas' : (dp > 0 ? 'DP Diterima' : 'Draf'),
     qrUrl: await portalQrUrl(clientId),
-    validUntilOrDueDate: new Date(Date.now() + 14 * 86400000).toISOString(),
+    validUntilOrDueDate: addDaysWita(14),
     clientName: name,
     clientPhone: p.client_phone,
     clientAddress: p.client_address,
@@ -5127,6 +5201,7 @@ async function execInvoice(chat_id: number, p: any): Promise<void> {
     terms: invoiceTerms,
     items: p.items,
     discountAmount: discount,
+    taxAmount: p.tax_amount || 0,
     downPaymentAmount: dp,
     snNvr: p.sn_nvr,
     snHdd: p.sn_hdd,
@@ -5236,6 +5311,43 @@ async function handleCallback(cb: any) {
         await execQuote(chat_id, row.payload);
       } else if (row.kind === 'invoice') {
         await execInvoice(chat_id, row.payload);
+      } else if (row.kind === 'delete_project') {
+        // K-16: eksekusi penghapusan proyek yang sudah dikonfirmasi tombol Ya.
+        const dp2 = row.payload || {};
+        if (dp2.inst_id) await db.from('cctv_installations').delete().eq('id', dp2.inst_id);
+        if (dp2.project_id) await db.from('projects').delete().eq('id', dp2.project_id);
+        return send(
+          chat_id,
+          `🗑️ <b>Proyek Berhasil Dihapus!</b>\n` +
+          `━━━━━━━━━━━━━━━━━━━━━\n` +
+          `• Klien / Proyek : <b>${esc(dp2.project_name || dp2.client_name)}</b>\n` +
+          `• Lokasi         : <i>${esc(dp2.address_landmark || 'Samarinda')}</i>\n` +
+          `━━━━━━━━━━━━━━━━━━━━━\n` +
+          `<i>Data proyek dan pin di peta interaktif Command Center telah resmi dihapus dari sistem aplikasi.</i>`
+        );
+      } else if (row.kind === 'delete_document') {
+        // K-16: eksekusi penghapusan dokumen yang sudah dikonfirmasi tombol Ya.
+        const dd = row.payload || {};
+        const ddIsInv = dd.doc_type === 'invoice';
+        if (dd.doc_id) {
+          if (ddIsInv) {
+            await db.from('invoice_items').delete().eq('invoice_id', dd.doc_id);
+            await db.from('invoices').delete().eq('id', dd.doc_id);
+          } else {
+            await db.from('quote_items').delete().eq('quote_id', dd.doc_id);
+            await db.from('quotes').delete().eq('id', dd.doc_id);
+          }
+        }
+        return send(
+          chat_id,
+          `🗑️ <b>Dokumen Berhasil Dibatalkan &amp; Dihapus!</b>\n` +
+          `━━━━━━━━━━━━━━━━━━━━━\n` +
+          `• Jenis Dokumen  : <b>${ddIsInv ? 'Faktur Tagihan Resmi' : 'Surat Penawaran Resmi'}</b>\n` +
+          `• Nomor Dokumen  : <code>${esc(dd.doc_number || '-')}</code>\n` +
+          `• Klien          : <b>${esc(dd.client_name || '')}</b>\n` +
+          `━━━━━━━━━━━━━━━━━━━━━\n` +
+          `<i>Dokumen beserta rincian itemnya telah resmi dihapus permanen dari database.</i>`
+        );
       }
     } catch (e) {
       await db.from('telegram_pending_actions').update({ status: 'pending' }).eq('id', id);

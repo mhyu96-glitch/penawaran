@@ -55,15 +55,42 @@ export function isTermsUpdateMessage(raw: string): boolean {
  * user explicitly says "deal". Without this guard, a word like "disepakati"
  * inside a terms text (e.g. "Pembayaran DP 50% saat jadwal disepakati")
  * hijacks the conversation into the deal flow and marks quotes as accepted.
- * Genuine confirmations ("deal ya", "proyek pak yusuf deal", "klien sepakat
- * pasang") still trigger the deal flow.
+ *
+ * K-5: the softer synonyms (sepakat/disepakati/setuju/diterima/jadi pasang)
+ * only count as a deal when they come WITH a target — a client name or a
+ * document number — so a bare "disepakati" / "setuju" / "diterima" never
+ * deals anything by itself. The explicit word "deal" (or "acc") is
+ * unambiguous enough to count on its own; the flow in index.ts still asks
+ * for the client/document when no target is present instead of falling back
+ * to the latest quote. Genuine confirmations ("proyek pak yusuf deal",
+ * "penawaran pak yusuf sudah diterima") still trigger the deal flow.
  */
 export function isDealMessage(raw: string): boolean {
   const trimmed = (raw || '').trim();
   if (!trimmed) return false;
   if (isTermsUpdateMessage(trimmed)) return false;
-  return /(?:^|\s)(?:deal|sepakat|disepakati|setuju|diterima|di\s*terima|deal\s*ya|jadi\s*pasang|acc)(?:$|\s|[!?.,])/i.test(trimmed) ||
+  // Kata "deal"/"acc" yang eksplisit = keputusan deal yang jelas.
+  if (/\b(?:deal|acc)\b/i.test(trimmed)) return true;
+  // Sinonim yang lebih lunak hanya deal bila disertai target (nama klien /
+  // nomor dokumen). Hapus kata deal + kata pengisi, lalu lihat sisanya.
+  const hasSoftDealWord =
+    /(?:^|\s)(?:sepakat|disepakati|setuju|diterima|di\s*terima|jadi\s*pasang)(?:$|\s|[!?.,])/i.test(trimmed) ||
     /(?:penawaran|quote)\s*(?:sudah\s*)?(?:di\s*)?terima/i.test(trimmed);
+  if (!hasSoftDealWord) return false;
+  if (/(?:QUO|INV|Q-\d|INV-\d|BE-(?:CCTV|POS))\/[A-Z0-9/-]+/i.test(trimmed)) return true;
+  // Sisa kata setelah membuang kata deal + kata pengisi: bila masih ada
+  // (nama klien / nomor dokumen), barulah ini deal bertarget.
+  const fillers = new Set([
+    'sepakat', 'disepakati', 'setuju', 'diterima', 'di', 'terima', 'jadi', 'pasang',
+    'penawaran', 'quote', 'faktur', 'invoice', 'proyek', 'project', 'pekerjaan',
+    'klien', 'pelanggan', 'pak', 'bu', 'haji', 'om', 'mas', 'bro', 'ya', 'dong',
+    'oke', 'ok', 'sudah', 'udah', 'tolong', 'ini', 'itu', 'nya', 'q', 'quo', 'inv',
+  ]);
+  const remainder = trimmed
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w && !fillers.has(w));
+  return remainder.length > 0;
 }
 
 /**
@@ -133,19 +160,68 @@ export function extractAddressFallback(text: string): string | null {
   return candidate || null;
 }
 
+/**
+ * K-14: parses Indonesian price strings correctly.
+ * - Thousands separators: "950.000" -> 950000, "8.500.000" -> 8500000.
+ * - Decimal comma: "950.000,50" -> 950000 (sen dibulatkan ke bawah / diabaikan,
+ *   bukan ditempel jadi 95000050); "1,5jt" -> 1500000.
+ * - Suffixes multiply the WHOLE number, not just the part before the dot:
+ *   "1.000rb" -> 1000 x 1000 = 1000000; "2.500rb" -> 2500000; "2.5jt" -> 2500000.
+ * - A single dot followed by 1-2 digits is a decimal point ("2.5" -> 2.5);
+ *   a single dot followed by exactly 3 digits is a thousands separator.
+ */
 function parseIndoPrice(s: string): number {
   if (!s) return 0;
   const clean = s.toLowerCase().trim();
-  if (clean.includes('jt') || clean.includes('juta')) {
-    const n = parseFloat(clean.replace(/[^0-9.,]/g, '').replace(',', '.'));
-    return Number.isFinite(n) ? Math.round(n * 1_000_000) : 0;
+  let mult = 1;
+  let numPart = clean;
+  const suf = clean.match(/^(.*?)\s*(jt|juta|rb|ribu|k)\s*$/);
+  if (suf && /^[\d.,\s]+$/.test(suf[1].trim())) {
+    numPart = suf[1].trim();
+    mult = /^(jt|juta)$/.test(suf[2]) ? 1_000_000 : 1000;
   }
-  if (clean.includes('rb') || clean.includes('k') || clean.includes('ribu')) {
-    const n = parseFloat(clean.replace(/[^0-9.,]/g, '').replace(',', '.'));
-    return Number.isFinite(n) ? Math.round(n * 1_000) : 0;
+  if (!/[\d]/.test(numPart)) return 0;
+  let value: number;
+  if (numPart.includes(',')) {
+    // Koma = pemisah desimal; titik sebelumnya = pemisah ribuan.
+    const [intRaw, ...fracParts] = numPart.split(',');
+    const intDigits = intRaw.replace(/[^0-9]/g, '');
+    const fracDigits = fracParts.join('').replace(/[^0-9]/g, '');
+    const intVal = intDigits ? parseInt(intDigits, 10) : 0;
+    const fracVal = fracDigits ? parseInt(fracDigits, 10) / Math.pow(10, fracDigits.length) : 0;
+    value = intVal + fracVal;
+  } else if (numPart.includes('.')) {
+    const dotParts = numPart.split('.');
+    if (dotParts.length > 2) {
+      // Beberapa titik = semuanya pemisah ribuan ("8.500.000").
+      const digits = numPart.replace(/[^0-9]/g, '');
+      value = digits ? parseInt(digits, 10) : 0;
+    } else if (dotParts[1].length === 3) {
+      // Satu titik + tepat 3 digit = pemisah ribuan ("950.000").
+      const digits = numPart.replace(/[^0-9]/g, '');
+      value = digits ? parseInt(digits, 10) : 0;
+    } else {
+      // Satu titik + 1-2 digit = desimal ("2.5" -> 2.5).
+      value = parseFloat(numPart.replace(/[^0-9.]/g, ''));
+    }
+  } else {
+    const digits = numPart.replace(/[^0-9]/g, '');
+    value = digits ? parseInt(digits, 10) : 0;
   }
-  const digits = clean.replace(/[^0-9]/g, '');
-  return digits ? parseInt(digits, 10) : 0;
+  if (!Number.isFinite(value)) return 0;
+  // Sen rupiah tidak ada pecahannya: bulatkan ke bawah setelah dikali sufiks.
+  return Math.floor(value * mult);
+}
+
+const JUAL_UNITS = ['titik', 'unit', 'roll', 'meter', 'pcs', 'set', 'paket', 'buah', 'lot'];
+
+function isPriceLikeToken(tok: string | undefined): boolean {
+  if (!tok) return false;
+  const t = tok.toLowerCase();
+  if (!/^[\d.,]+(?:\s*(?:rb|ribu|k|jt|juta))?$/.test(t)) return false;
+  if (/[.,]/.test(t) || /(rb|ribu|k|jt|juta)$/.test(t)) return true;
+  const n = parseInt(t.replace(/[^0-9]/g, ''), 10);
+  return Number.isFinite(n) && n >= 1000;
 }
 
 function parseJualSegment(
@@ -156,31 +232,68 @@ function parseJualSegment(
   defaultUnit: string
 ): { unit_price: number; quantity: number; unit: string; explicitQty: boolean; consumedNextLine: boolean } {
   const jualParts = jualStr.trim().split(/\s+/).filter(Boolean);
-  const hasScaleToken = jualParts.length >= 2 && /^(?:rb|ribu|k|jt|juta)$/i.test(jualParts[1]);
-  const priceStr = hasScaleToken ? `${jualParts[0]}${jualParts[1]}` : jualParts[0] || '';
-  const qtyIdx = hasScaleToken ? 2 : 1;
 
+  // K-13: pola "qty unit harga" setelah kata `jual`, mis.
+  // "jual 2 unit 8.500.000" -> qty 2, harga 8.500.000 (bukan harga 2).
+  // Token pertama HANYA dianggap qty bila sesudahnya ada token harga yang
+  // jelas (berisi titik/koma/sufiks, atau angka >= 1000).
+  let qtyFirst: { quantity: number; unit: string; priceIdx: number } | null = null;
+  const firstQty = jualParts[0]?.match(/^(\d+)([a-zA-Z]+)?$/);
+  if (firstQty) {
+    const q = parseInt(firstQty[1], 10);
+    const attachedUnit = (firstQty[2] || '').toLowerCase();
+    if (attachedUnit && JUAL_UNITS.includes(attachedUnit) && isPriceLikeToken(jualParts[1])) {
+      qtyFirst = { quantity: q, unit: firstQty[2]!, priceIdx: 1 };
+    } else if (!attachedUnit && jualParts[1] && JUAL_UNITS.includes(jualParts[1].toLowerCase()) && isPriceLikeToken(jualParts[2])) {
+      qtyFirst = { quantity: q, unit: jualParts[1], priceIdx: 2 };
+    } else if (!attachedUnit && isPriceLikeToken(jualParts[1])) {
+      qtyFirst = { quantity: q, unit: defaultUnit, priceIdx: 1 };
+    }
+  }
+
+  let priceStr: string;
+  let qtyIdx: number;
   let quantity = 1;
   let unit = defaultUnit;
   let explicitQty = false;
   let consumedNextLine = false;
 
-  const inlineQty = jualParts[qtyIdx]?.match(/^(\d+)([a-zA-Z]+)?$/);
-  if (inlineQty) {
-    quantity = parseInt(inlineQty[1], 10);
-    explicitQty = true;
-    if (inlineQty[2]) {
-      unit = inlineQty[2];
-    } else if (jualParts[qtyIdx + 1] && /^[a-zA-Z]+$/.test(jualParts[qtyIdx + 1])) {
-      unit = jualParts[qtyIdx + 1];
+  if (qtyFirst) {
+    // Harga ada di priceIdx; sufiks skala ("rb"/"jt") boleh menempel di
+    // token harga atau berdiri sendiri tepat sesudahnya.
+    priceStr = jualParts[qtyFirst.priceIdx];
+    qtyIdx = qtyFirst.priceIdx + 1;
+    if (jualParts[qtyIdx] && /^(?:rb|ribu|k|jt|juta)$/i.test(jualParts[qtyIdx])) {
+      priceStr = `${priceStr}${jualParts[qtyIdx]}`;
+      qtyIdx++;
     }
-  } else if (nextLineIdx < lines.length) {
-    const nextMatch = lines[nextLineIdx].match(/^(\d+)\s*([a-zA-Z]+)?$/);
-    if (nextMatch) {
-      quantity = parseInt(nextMatch[1], 10);
+    quantity = qtyFirst.quantity;
+    unit = qtyFirst.unit;
+    explicitQty = true;
+  } else {
+    const hasScaleToken = jualParts.length >= 2 && /^(?:rb|ribu|k|jt|juta)$/i.test(jualParts[1]);
+    priceStr = hasScaleToken ? `${jualParts[0]}${jualParts[1]}` : jualParts[0] || '';
+    qtyIdx = hasScaleToken ? 2 : 1;
+  }
+
+  if (!qtyFirst) {
+    const inlineQty = jualParts[qtyIdx]?.match(/^(\d+)([a-zA-Z]+)?$/);
+    if (inlineQty) {
+      quantity = parseInt(inlineQty[1], 10);
       explicitQty = true;
-      consumedNextLine = true;
-      if (nextMatch[2]) unit = nextMatch[2];
+      if (inlineQty[2]) {
+        unit = inlineQty[2];
+      } else if (jualParts[qtyIdx + 1] && /^[a-zA-Z]+$/.test(jualParts[qtyIdx + 1])) {
+        unit = jualParts[qtyIdx + 1];
+      }
+    } else if (nextLineIdx < lines.length) {
+      const nextMatch = lines[nextLineIdx].match(/^(\d+)\s*([a-zA-Z]+)?$/);
+      if (nextMatch) {
+        quantity = parseInt(nextMatch[1], 10);
+        explicitQty = true;
+        consumedNextLine = true;
+        if (nextMatch[2]) unit = nextMatch[2];
+      }
     }
   }
 

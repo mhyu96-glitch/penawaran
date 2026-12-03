@@ -54,11 +54,26 @@ Deno.test('isDealMessage still triggers the deal flow on genuine confirmations',
   assertEquals(isDealMessage('deal ya bro'), true);
   assertEquals(isDealMessage('proyek pak yusuf deal'), true);
   assertEquals(isDealMessage('deal pak yusuf'), true);
-  assertEquals(isDealMessage('klien sepakat pasang'), true);
   assertEquals(isDealMessage('penawaran pak yusuf sudah diterima'), true);
+  assertEquals(isDealMessage('pak yusuf sepakat pasang'), true);
   // Kata "deal" yang eksplisit mengalahkan guard topik syarat.
   assertEquals(isDealMessage('deal ya, syarat garansi 12 bulan'), true);
   assertEquals(isDealMessage(''), false);
+});
+
+Deno.test('isDealMessage (K-5) does not deal on a bare synonym without a target', () => {
+  // Kata tunggal tanpa nama klien / nomor dokumen tidak langsung deal —
+  // bot harus minta klarifikasi dulu, bukan deal penawaran terbaru.
+  assertEquals(isDealMessage('disepakati'), false);
+  assertEquals(isDealMessage('setuju'), false);
+  assertEquals(isDealMessage('diterima'), false);
+  assertEquals(isDealMessage('sepakat'), false);
+  assertEquals(isDealMessage('klien sepakat pasang'), false);
+  assertEquals(isDealMessage('penawaran sudah diterima'), false);
+  // Dengan target, sinonim tetap deal.
+  assertEquals(isDealMessage('pak yusuf setuju'), true);
+  assertEquals(isDealMessage('disepakati pak yusuf'), true);
+  assertEquals(isDealMessage('penawaran Q-2611-074 diterima'), true);
 });
 
 Deno.test('isTermsUpdateMessage drives the post-Gemini deal redirect', () => {
@@ -169,6 +184,46 @@ Deno.test('parseCustomItemsFromText ignores address lines and tiny amounts', () 
     'Kamera wifi 5 unit',
   ].join('\n');
   assertEquals(parseCustomItemsFromText(raw).length, 0);
+});
+
+Deno.test('parseCustomItemsFromText (K-13) reads qty-first jual lines, not qty as price', () => {
+  const items = parseCustomItemsFromText('Komputer kasir jual 2 unit 8.500.000');
+  assertEquals(items.length, 1);
+  assertEquals(items[0].description, 'Komputer kasir');
+  assertEquals(items[0].quantity, 2);
+  assertEquals(items[0].unit, 'unit');
+  assertEquals(items[0].unit_price, 8500000);
+
+  // Pola lama "harga qty unit" tetap jalan.
+  const old = parseCustomItemsFromText('Komputer kasir fullest jual 8.500.000 2 unit');
+  assertEquals(old[0].quantity, 2);
+  assertEquals(old[0].unit_price, 8500000);
+
+  // modal + jual dengan qty-first.
+  const modal = parseCustomItemsFromText('Komputer kasir modal 5.000.000 jual 2 unit 8.500.000');
+  assertEquals(modal[0].cost_price, 5000000);
+  assertEquals(modal[0].unit_price, 8500000);
+  assertEquals(modal[0].quantity, 2);
+});
+
+Deno.test('parseCustomItemsFromText (K-14) parses decimal commas and rb/jt suffixes', () => {
+  // Koma desimal: 950.000,50 -> 950000 (bukan 95000050).
+  const dec = parseCustomItemsFromText('Kamera jual 950.000,50 2 unit');
+  assertEquals(dec[0].unit_price, 950000);
+  assertEquals(dec[0].quantity, 2);
+
+  // Sufiks: 1.000rb = 1.000 x 1000; 2.500rb = 2.500.000.
+  const rb = parseCustomItemsFromText('Kabel jual 1.000rb 2 roll');
+  assertEquals(rb[0].unit_price, 1000000);
+  assertEquals(rb[0].quantity, 2);
+  assertEquals(rb[0].unit, 'roll');
+  const rb2 = parseCustomItemsFromText('Kabel jual 2.500rb');
+  assertEquals(rb2[0].unit_price, 2500000);
+
+  // Regresi: kasus TK Negri yang sudah lolos sebelumnya.
+  const tk = parseCustomItemsFromText('Kamera wifi + instalasi 5 unit 950.000');
+  assertEquals(tk[0].quantity, 5);
+  assertEquals(tk[0].unit_price, 950000);
 });
 
 Deno.test('reconcileCustomItems fixes AI quantity mistake using deterministic parsed items', () => {

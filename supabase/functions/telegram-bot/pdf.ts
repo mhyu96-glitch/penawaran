@@ -36,6 +36,7 @@ export interface QuotePdfData {
   terms?: string;
   items: DocItem[];
   discountAmount?: number;
+  taxAmount?: number; // K-12: pajak dokumen (tax_amount) - masuk ke grandTotal
   downPaymentAmount?: number;
   paymentAmount?: number;
   paymentFor?: string;
@@ -60,6 +61,24 @@ export const formatDateIndo = (dateStr: string): string => {
     'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
     'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
   ];
+  // K-21: string ISO dengan komponen jam (mis. "2026-12-17T16:00:00.000Z")
+  // adalah tanggal UTC - tampilkan tanggal kalendernya dalam WITA
+  // (Asia/Makassar), bukan tanggal UTC yang 1 hari lebih awal.
+  if (/T\d{2}:\d{2}/.test(dateStr)) {
+    const d = new Date(dateStr);
+    if (!isNaN(d.getTime())) {
+      const wita = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Makassar', year: 'numeric', month: '2-digit', day: '2-digit',
+      }).format(d).split('-');
+      if (wita.length === 3) {
+        const y = wita[0];
+        const m = parseInt(wita[1], 10) - 1;
+        const day = parseInt(wita[2], 10);
+        return `${day} ${months[m] || ''} ${y}`;
+      }
+    }
+  }
+  // Tanggal polos "YYYY-MM-DD" sudah tanggal lokal - tampilkan apa adanya.
   const parts = dateStr.slice(0, 10).split('-');
   if (parts.length === 3) {
     const y = parts[0];
@@ -704,7 +723,7 @@ function renderKwitansi(doc: jsPDF, data: QuotePdfData): Uint8Array {
   let amount = data.paymentAmount;
   if (!amount || amount <= 0) {
     const rawTotal = (data.items || []).reduce((acc, i) => acc + (Number(i.quantity) || 0) * (Number(i.unitPrice) || 0), 0);
-    amount = Math.max(0, rawTotal - (data.discountAmount || 0));
+    amount = Math.max(0, rawTotal - (data.discountAmount || 0) + (data.taxAmount || 0));
   }
 
   // Kwitansi Form Box
@@ -1083,19 +1102,33 @@ function renderQuoteInvoiceV5(doc: jsPDF, data: QuotePdfData): Uint8Array {
   const rowH = compact ? 8 : 9.5;
   const rowTextY = compact ? 5.7 : 6.2;
 
-  doc.setFillColor(NAVY[0], NAVY[1], NAVY[2]);
-  doc.roundedRect(M, y, CW, 9, 1.5, 1.5, 'F');
-  doc.setFillColor(NAVY[0], NAVY[1], NAVY[2]);
-  doc.rect(M, y + 5, CW, 4, 'F');
-  doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.text('No', colNo + 3, y + 6);
-  doc.text('Deskripsi Perangkat & Layanan', colDesc, y + 6);
-  doc.text('Qty / Sat', colQty, y + 6);
-  doc.text('Harga Satuan', colPriceR, y + 6, { align: 'right' });
-  doc.text('Jumlah Total', colAmtR, y + 6, { align: 'right' });
-  y += 9;
+  // K-17: header tabel digambar ulang di tiap halaman lanjutan; tabel tidak
+  // lagi dipotong diam-diam saat penuh (dulu: `if (y > 214) break;`).
+  const TABLE_BOTTOM = 214;
+  const drawTableHeader = (yy: number): number => {
+    doc.setFillColor(NAVY[0], NAVY[1], NAVY[2]);
+    doc.roundedRect(M, yy, CW, 9, 1.5, 1.5, 'F');
+    doc.setFillColor(NAVY[0], NAVY[1], NAVY[2]);
+    doc.rect(M, yy + 5, CW, 4, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.text('No', colNo + 3, yy + 6);
+    doc.text('Deskripsi Perangkat & Layanan', colDesc, yy + 6);
+    doc.text('Qty / Sat', colQty, yy + 6);
+    doc.text('Harga Satuan', colPriceR, yy + 6, { align: 'right' });
+    doc.text('Jumlah Total', colAmtR, yy + 6, { align: 'right' });
+    return yy + 9;
+  };
+  const newTablePage = (): number => {
+    doc.addPage();
+    doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.text(`Lanjutan rincian item — ${data.docNumber}`, M, 12);
+    return drawTableHeader(16);
+  };
+  y = drawTableHeader(y);
 
   const activeItems = (data.items || []).filter(
     (it) => it && it.description && Number(it.quantity) > 0 && it.unit !== 'Header',
@@ -1123,6 +1156,7 @@ function renderQuoteInvoiceV5(doc: jsPDF, data: QuotePdfData): Uint8Array {
   for (const cfg of categoryConfigs) {
     const itemsInCat = groups[cfg.key];
     if (itemsInCat.length === 0) continue;
+    if (y + 6 + rowH > TABLE_BOTTOM) y = newTablePage();
     doc.setFillColor(BLUE_LT[0], BLUE_LT[1], BLUE_LT[2]);
     doc.rect(M, y, CW, 6, 'F');
     doc.setFillColor(BLUE[0], BLUE[1], BLUE[2]);
@@ -1133,6 +1167,7 @@ function renderQuoteInvoiceV5(doc: jsPDF, data: QuotePdfData): Uint8Array {
     doc.text(cfg.title, colDesc, y + 4.2);
     y += 6;
     for (const it of itemsInCat) {
+      if (y + rowH > TABLE_BOTTOM) y = newTablePage();
       const lineTotal = Number(it.quantity) * Number(it.unit_price || 0);
       doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
       doc.setFont('helvetica', 'normal');
@@ -1162,14 +1197,21 @@ function renderQuoteInvoiceV5(doc: jsPDF, data: QuotePdfData): Uint8Array {
       y += rowH;
       rowCounter++;
     }
-    if (y > 214) break; // jaga agar tidak meluber ke bawah (perilaku lama)
+  }
+
+  // K-17: bila tabel berakhir terlalu rendah di halaman, pindahkan blok total
+  // ke halaman baru supaya tidak bertabrakan dengan footer.
+  if (y > 185) {
+    doc.addPage();
+    y = 20;
   }
 
   // =========================================================================
   // 5. TOTAL — subtotal/diskon (+DP faktur) + kartu besar + terbilang
   // =========================================================================
   const discount = Number(data.discountAmount || 0);
-  const grandTotal = Math.max(0, subtotal - discount);
+  const tax = Number(data.taxAmount || 0); // K-12: pajak masuk ke total
+  const grandTotal = Math.max(0, subtotal - discount + tax);
   const dpAmount = Number(data.downPaymentAmount || 0);
   const remaining = Math.max(0, grandTotal - dpAmount);
 
@@ -1184,6 +1226,11 @@ function renderQuoteInvoiceV5(doc: jsPDF, data: QuotePdfData): Uint8Array {
   y += compact ? 6 : 7;
   doc.text('Diskon', sumX, y);
   doc.text(formatRupiah(discount), RX - 3, y, { align: 'right' });
+  if (tax > 0) {
+    y += compact ? 6 : 7;
+    doc.text('Pajak', sumX, y);
+    doc.text(formatRupiah(tax), RX - 3, y, { align: 'right' });
+  }
   if (isInvoice && dpAmount > 0) {
     y += 6;
     doc.text('DP Dibayar', sumX, y);
@@ -1368,16 +1415,21 @@ function renderQuoteInvoiceV5(doc: jsPDF, data: QuotePdfData): Uint8Array {
   doc.text('Owner / Technical Lead', sigX, nameY + 9.5);
 
   // =========================================================================
-  // 8. FOOTER
+  // 8. FOOTER — digambar terakhir supaya nomor halaman benar di semua halaman
+  // (K-17: dulu hardcode "Halaman 1 dari 1" walau tabel terpotong).
   // =========================================================================
-  doc.setDrawColor(LINE[0], LINE[1], LINE[2]);
-  doc.setLineWidth(0.4);
-  doc.line(M, H - 14, RX, H - 14);
-  doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.5);
-  doc.text('Dokumen resmi diterbitkan secara sah melalui Borneo Etam AI Command Center.', M, H - 9.5);
-  doc.text('Halaman 1 dari 1', RX, H - 9.5, { align: 'right' });
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setDrawColor(LINE[0], LINE[1], LINE[2]);
+    doc.setLineWidth(0.4);
+    doc.line(M, H - 14, RX, H - 14);
+    doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.text('Dokumen resmi diterbitkan secara sah melalui Borneo Etam AI Command Center.', M, H - 9.5);
+    doc.text(`Halaman ${p} dari ${totalPages}`, RX, H - 9.5, { align: 'right' });
+  }
 
   const rawBytes = doc.output('arraybuffer');
   return new Uint8Array(rawBytes);
@@ -1589,10 +1641,12 @@ export function generateBorneoDocumentPdf(data: QuotePdfData): Uint8Array {
 
   let rowCounter = 1;
   let subtotal = 0;
+  let truncatedNoteShown = false; // K-17: jangan potong item diam-diam
 
   for (const cfg of categoryConfigs) {
     const itemsInCat = groups[cfg.key];
     if (itemsInCat.length === 0) continue;
+    if (truncatedNoteShown) break;
 
     // Baris Header Kategori (Soft Slate Bar dengan Aksen Merah)
     const secH = 6.2;
@@ -1613,7 +1667,22 @@ export function generateBorneoDocumentPdf(data: QuotePdfData): Uint8Array {
 
     y += secH;
 
-    for (const it of itemsInCat) {
+    for (let itemIdx = 0; itemIdx < itemsInCat.length; itemIdx++) {
+      const it = itemsInCat[itemIdx];
+      if (y > 214 && !truncatedNoteShown) {
+        // Hitung sisa item di kategori ini + kategori berikutnya, lalu nyatakan.
+        const remainingHere = itemsInCat.length - itemIdx;
+        const cfgIdx = categoryConfigs.indexOf(cfg);
+        const remainingLater = categoryConfigs.slice(cfgIdx + 1)
+          .reduce((s, c) => s + groups[c.key].length, 0);
+        const remaining = remainingHere + remainingLater;
+        doc.setFont('helvetica', 'italic');
+        doc.setFontSize(7.5);
+        doc.setTextColor(100, 116, 139);
+        doc.text(`… +${remaining} item lainnya (lihat rincian lengkap di portal klien)`, margin + 3, y + 4.6);
+        truncatedNoteShown = true;
+        break;
+      }
       const lineTotal = Number(it.quantity) * Number(it.unit_price || 0);
       subtotal += lineTotal;
 
@@ -1668,8 +1737,6 @@ export function generateBorneoDocumentPdf(data: QuotePdfData): Uint8Array {
 
       y += rowH;
       rowCounter++;
-
-      if (y > 214) break;
     }
   }
 
@@ -1679,7 +1746,7 @@ export function generateBorneoDocumentPdf(data: QuotePdfData): Uint8Array {
   y += 4.5;
 
   const discount = Number(data.discountAmount || 0);
-  const grandTotal = Math.max(0, subtotal - discount);
+  const grandTotal = Math.max(0, subtotal - discount + (Number(data.taxAmount || 0))); // K-12
   const dpAmount = Number(data.downPaymentAmount || 0);
   const remaining = Math.max(0, grandTotal - dpAmount);
 
