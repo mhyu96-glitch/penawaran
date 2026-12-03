@@ -35,6 +35,7 @@ import { DocumentItemsTable } from '@/components/DocumentItemsTable';
 import { PrintDocument } from '@/components/print/PrintDocument';
 import { terbilangCapitalized } from '@/utils/terbilang';
 import { DEFAULT_OWNER_SIGNATURE } from '@/utils/signature';
+import { isDownPaymentNote, effectiveDownPayment } from '@/utils/invoicePayments';
 import ProfitAnalysisCard from '@/components/ProfitAnalysisCard';
 import DocumentTimeline from '@/components/DocumentTimeline';
 import SendDocumentDialog from '@/components/SendDocumentDialog';
@@ -336,7 +337,20 @@ const InvoiceView = () => {
     // create-midtrans-transaction (settled + DP). Sebelumnya DP diabaikan
     // sehingga balanceDue membengkak dan efek di bawah sempat membalik Lunas.
     const downPaymentAmount = useMemo(() => Number(invoice?.down_payment_amount) || 0, [invoice]);
-    const totalPaid = useMemo(() => settledPayments + downPaymentAmount, [settledPayments, downPaymentAmount]);
+    // K12: pembayaran yang catatannya "Uang Muka (DP ...)" ADALAH penerimaan
+    // DP itu sendiri — menjumlahkannya dengan down_payment_amount menghitung
+    // ganda (INV-2026-272: settled 10jt + DP 10jt = 20jt, sisa jadi 4jt
+    // padahal 14jt). Kurangi DP yang sudah tercatat sebagai pembayaran dari
+    // down_payment_amount; DP yang belum tercatat tetap dihitung (perilaku K10).
+    const dpPayments = useMemo(
+        () => payments.filter(p => p.status === 'Lunas' && isDownPaymentNote(p.notes)).reduce((acc, p) => acc + p.amount, 0),
+        [payments]
+    );
+    const effectiveDownPaymentAmount = useMemo(
+        () => effectiveDownPayment(downPaymentAmount, dpPayments),
+        [downPaymentAmount, dpPayments]
+    );
+    const totalPaid = useMemo(() => settledPayments + effectiveDownPaymentAmount, [settledPayments, effectiveDownPaymentAmount]);
     const balanceDue = useMemo(() => Math.max(0, total - totalPaid), [total, totalPaid]);
 
     const cleanTerms = useMemo(() => getCleanTerms(invoice?.terms), [invoice?.terms]);
@@ -351,9 +365,10 @@ const InvoiceView = () => {
     }, [cleanTerms]);
 
     // Sisa tagihan versi cetak v5 (sama seperti PDF bot): total - DP.
-    // CATATAN: berbeda dengan balanceDue layar (total - settled - DP).
-    // Pembayaran yang catatannya "Uang Muka (DP ...)" adalah penerimaan DP itu
-    // sendiri, jadi menjumlahkannya dengan down_payment_amount menghitung ganda.
+    // Sejak K12, balanceDue layar memakai rumus yang sama untuk kasus DP
+    // (total - settled - sisa DP yang belum tercatat), jadi keduanya selaras
+    // bila hanya ada pembayaran DP; bila ada pelunasan lain, balanceDue layar
+    // lebih kecil karena ikut mengurangi pelunasan tersebut.
     const printRemaining = useMemo(() => Math.max(0, total - downPaymentAmount), [total, downPaymentAmount]);
 
     // K10: efek penulisan status otomatis DIPERSEMPIT — hanya PROMOSI ke Lunas
